@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
 # ChibiOS HAL port for INGCHIPS ING916.
 #
 # Needs:

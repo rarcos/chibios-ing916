@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
 # ChibiOS startup files for an app on top of the INGCHIPS ING916 platform.
 #
 # Needs:

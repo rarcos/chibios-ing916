@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
 # Fetch the external sources this port builds against, at pinned commits.
 #
 #   ext/ING918XX_SDK_SOURCE  INGCHIPS SDK. Pinned to the commit whose noos_mini

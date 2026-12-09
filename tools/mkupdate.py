@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
 """Wrap an app image in the vendor update format (128-byte INGCHIPS header + app).
 
 The header carries the chip ID and the HW/SW item strings the vendor bootloader

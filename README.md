@@ -191,3 +191,18 @@ stock firmware leaves it.
 6. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
 7. Power management: tickless idle with the platform's sleep hooks.
+
+## License
+
+Apache-2.0, see `LICENSE`. Copyright (C) 2026 Ricardo Arcos.
+
+Files derived from ChibiOS (the USB register header and driver structure, the demos' `chconf.h`, `halconf.h` and `usbcfg.c`)
+keep Giovanni Di Sirio's copyright and are Apache-2.0 like ChibiOS's HAL; their headers say they were modified.
+
+What the code is built with has its own terms:
+
+* The ChibiOS/RT kernel is GPLv3 (or commercial). An image that links it, such as the demos or a QMK firmware, is GPLv3 as a
+  whole; Apache-2.0 code can be combined into it.
+* The INGCHIPS SDK sources used here are Apache-2.0.
+* The INGCHIPS platform binary (Bluetooth stack) is closed. It is not in this repository and is not linked into the app; the app
+  calls it at fixed addresses on the chip.

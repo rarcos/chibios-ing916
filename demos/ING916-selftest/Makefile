@@ -1,4 +1,7 @@
 ##############################################################################
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
+#
 # ING916 ChibiOS port: self-test for the ZUOYA GMK68.
 #
 #   make            build build/ing916_selftest.{elf,bin} and the update file

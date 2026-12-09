@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
 """Turn an INGCHIPS bundle's apis.json into a linker script of symbol definitions.
 
 The platform binary (BLE stack, platform_* API) sits in flash below the app and is
