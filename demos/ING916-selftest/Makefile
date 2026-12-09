@@ -98,6 +98,7 @@ LDSCRIPT = $(STARTUPLD_ING916)/ING9168xx_app.ld
 # C sources.
 CSRC = $(ALLCSRC) \
        $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
+       ../common/rescue.c \
        main.c
 
 # C++ sources.
@@ -110,7 +111,7 @@ ASMSRC = $(ALLASMSRC)
 ASMXSRC = $(ALLXASMSRC)
 
 # Inclusion directories.
-INCDIR = $(CONFDIR) $(ALLINC) \
+INCDIR = $(CONFDIR) $(ALLINC) ../common \
          $(ING916_PORT)/os/various/ingchips \
          $(INGCHIPS_SDK)/src/Tools
 

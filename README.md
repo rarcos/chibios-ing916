@@ -3,12 +3,12 @@
 This is a ChibiOS/RT port for the INGCHIPS ING9168x, the chip in the ZUOYA GMK68 and PMO P75 keyboards. Its goal is QMK
 support: QMK runs on ARM chips through ChibiOS.
 
-**Status: first milestone. It builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL) and interrupt
-routing are written, and a self-test image is ready. No USB, flash or keyboard drivers yet.
+**Status: it builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL), interrupt routing and a USB
+device driver are written, with a self-test image and a USB serial test image. No flash or keyboard drivers yet.
 
 > **Do not flash anything from here until you have a tested recovery path** (SWD, or the ING916 ROM loader through its boot
 > strap pin). The vendor bootloader can only be entered from a running app, and a firmware that crashes early leaves no way
-> back without one. The self-test tries hard to end in the bootloader (see below), but it can't cover every failure.
+> back without one. The test images try hard to end in the bootloader (see below), but they can't cover every failure.
 
 ## How the port fits on the chip
 
@@ -48,6 +48,26 @@ This needs two kernel settings, which the port checks:
 * `CH_CFG_ST_TIMEDELTA 0` (periodic tick) with a tick rate that divides 32768, e.g. 1024 Hz. SysTick runs from the 32 kHz real
   time clock, as in the SDK's own RTOS ports.
 
+### USB
+
+The USB block (0x40180000) is a Synopsys DWC2 core, full speed only. `hal_usb_lld.c` is a ChibiOS USB driver for it, with the
+same structures and API as ChibiOS's OTGv1 driver (STM32), so QMK's endpoint initializers work unchanged. It differs from
+OTGv1 in how data moves:
+
+* **Buffer DMA mode, not FIFO (slave) mode.** The SDK driver, and so the stock keyboard firmware, only ever uses DMA mode: the
+  stock firmware touches no FIFO window at 0x40181000, and the SDK's register map has none. DMA mode is the one known to work
+  on this chip.
+* **One packet at a time through per-endpoint bounce buffers.** The DMA engine needs word-aligned buffers and QMK passes any
+  address; at keyboard data rates the copy costs nothing. Packets are at most 64 bytes, and isochronous endpoints are not
+  supported.
+* **EP0 follows the SDK's sequence.** EP0 OUT stays armed at all times (SETUP count 3, its bounce buffer as DMA target), NAKed
+  for data until a request asks for data; SETUP packets are accepted regardless and read from the start of the buffer.
+* Core setup, FIFO layout (RX 64 words, 32 words per IN endpoint) and FIFO flushing copy the SDK's register sequences.
+
+Endpoints 0 to 5. At start the driver sets the USB clock to 48 MHz (PLL / n, failing `usbStart()` if the PLL is not a multiple
+of 48 MHz), raises the AHB clock to PLL/4 if it is under 30 MHz (as the SDK's USB example does), switches pads 16/17 to USB and
+enables the PHY's D+ pull-up. Every busy wait in the driver is bounded.
+
 ### Memory
 
 Same layout as the stock GMK68 firmware, so the platform and vendor bootloader see what they expect:
@@ -72,26 +92,28 @@ in platform RAM get a long-branch veneer).
 | `os/common/startup/ARMCMx/compilers/GCC/ld/ING9168xx_app.ld` | Memory layout |
 | `os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk` | Startup makefile fragment |
 | `os/common/startup/ARMCMx/devices/ING916/cmparams.h` | Cortex-M4F parameters |
-| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO) |
+| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
 | `demos/ING916-selftest/` | Self-test image |
+| `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
+| `demos/common/rescue.c` | Crash rescue shared by the demos: fault, assertion or halt → vendor bootloader |
 | `tools/fetch_deps.sh` | Fetches the INGCHIPS SDK and QMK (with its ChibiOS) at pinned commits into `ext/` |
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
 The port uses the SDK's register definitions and three of its FWlib drivers (sysctrl, pinctrl, gpio), which are Apache-2.0 like
-ChibiOS's HAL.
+ChibiOS's HAL. `ing916_otg.h` is derived from ChibiOS's OTGv1 register header.
 
 ## Building
 
 ```sh
 tools/fetch_deps.sh                 # once: ext/ING918XX_SDK_SOURCE and ext/qmk_firmware
-cd demos/ING916-selftest
+cd demos/ING916-selftest            # or demos/ING916-usb-cdc
 make
 ```
 
-Needs `arm-none-eabi-gcc` and Python 3. Output in `build/`:
+Needs `arm-none-eabi-gcc` and Python 3. Output in `build/` (names for the self-test):
 
 * `ing916_selftest.bin`: the raw app image, for 0x02027000.
 * `ing916_selftest_update.bin`: the update file for `gmk68flash.py`. Its header (chip ID, HW/SW strings the bootloader checks)
@@ -125,6 +147,23 @@ The tests:
 What it can't catch: a hang with interrupts masked; a fault that the platform doesn't return from after calling the fault
 callback; a fault inside an interrupt if RAM doesn't survive `platform_reset()`; anything before `ing916_app_init()`.
 
+## The USB test
+
+`demos/ING916-usb-cdc` is ChibiOS's serial-over-USB demo on this driver: a CDC-ACM device with the pid.codes test ID
+**1209:0001** that echoes back what it receives. It uses control transfers in both directions, bulk IN and OUT, and an
+interrupt IN endpoint. Like the self-test, it ends in the vendor bootloader, and when it does tells how far it got:
+
+| What the host sees | Meaning |
+| --- | --- |
+| Bootloader ~3 s after power-up | `usbStart()` failed: no 48 MHz USB clock from the PLL |
+| 1209:0001 attaches, then the bootloader after ~20 s | The host never configured the device: enumeration problem (`dmesg`) |
+| `/dev/ttyACMx` | Enumeration works. Typed text comes back (e.g. `picocom /dev/ttyACM0`). Sending `boot` jumps to the bootloader, so does 60 s without data |
+| Bootloader at once | A fault, assertion or ChibiOS halt |
+| Nothing at all | A hang; recovery needs SWD or the ROM loader |
+
+Before jumping, it detaches from the bus for 100 ms, then leaves the USB block running with its interrupt masked, the way the
+stock firmware leaves it.
+
 ## Assumptions not yet checked on hardware
 
 * The platform ignores word 0 of the app image (or sets MSP from it, which also works).
@@ -133,12 +172,19 @@ callback; a fault inside an interrupt if RAM doesn't survive `platform_reset()`;
   only if they are. PAL isn't exercised by the self-test.
 * Jumping to the vendor bootloader from a ChibiOS context works the way the stock firmware's jump does.
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue paths).
+* USB:
+  * The core writes a SETUP packet at the start of EP0's DMA buffer, as the SDK assumes, and tolerates EP0 OUT being
+    reprogrammed while enabled (the SDK and Linux's dwc2 driver both do this). Three back-to-back SETUPs would be read wrongly.
+  * The core's FIFO RAM holds the SDK layout (256 words); a debug build asserts on `GHWCFG3`.
+  * The PHY pull-up from `SYSCTRL_USBPhyConfig()` follows the core's soft-disconnect bit, so the device stays invisible until
+    `usbConnectBus()`.
+  * The vendor bootloader re-initializes the USB block itself after the jump.
+  * Suspend: transfers are stopped, but the PHY clock is not gated (the SDK gates it), so suspend current is not minimal.
 
 ## Next steps
 
 1. Run the self-test, once a recovery path exists.
-2. USB: adapt ChibiOS's OTGv1 driver. The ING916 USB block at 0x40180000 is a Synopsys DWC2 core (register layout checked
-   against the SDK driver).
+2. Run the USB test; then a HID keyboard on the same driver.
 3. Flash (EFL) driver for QMK's settings storage, on the SDK's flash routines.
 4. Keyboard matrix: GPIO scanning first, the hardware keyscan block later.
 5. QMK platform files: MCU entry, board definition, bootloader jump (`ing916JumpToBootloader()`).

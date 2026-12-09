@@ -39,19 +39,15 @@
 #include "hal.h"
 #include "platform_api.h"
 #include "ing916_gen_os.h"
+#include "rescue.h"
 
 /*===========================================================================*/
-/* Result reporting and rescue.                                              */
+/* Result reporting.                                                         */
 /*===========================================================================*/
 
 #define PASS_DELAY_MS               3000U
 #define FAIL_DELAY_MS               10000U
 #define GUARD_TIMEOUT_MS            20000U
-
-#define RESCUE_MAGIC                0x52455343U     /* "RESC" */
-
-/* .ram0 is not cleared at startup, so these survive a soft reset.*/
-static volatile uint32_t rescue_flag __attribute__((section(".ram0")));
 
 /* Readable over SWD after a run.*/
 volatile struct {
@@ -62,73 +58,10 @@ volatile struct {
   uint32_t  irq_latency;    /* Core cycles, test 4.*/
 } selftest_result __attribute__((section(".ram0")));
 
-/* Gets to the bootloader from wherever the failure happened:
-   - in thread mode, jump straight to it;
-   - in an interrupt, set the rescue flag and reset, so the next boot jumps
-     (this depends on RAM surviving platform_reset(), not verified yet).*/
-static void rescue(void) {
-
-  __disable_irq();
-  if (__get_IPSR() == 0U) {
-    ing916JumpToBootloader();
-  }
-  rescue_flag = RESCUE_MAGIC;
-  platform_reset();
-  while (true) {
-  }
-}
-
-static void rescue_from_thread(void) {
-
-  ing916JumpToBootloader();
-}
-
-/* `data` points to the exception frame (r0-r3, r12, lr, pc, xpsr), as the
-   stock firmware's handler reads it. If the fault came from thread code,
-   the frame's return address is replaced so that the exception return
-   resumes in rescue_from_thread() instead of the faulting code. Whether
-   the platform returns from the exception after this callback is not
-   known; if it does not, the CPU stays in the platform's dead loop.*/
-static uint32_t cb_hard_fault(void *data, void *user_data) {
-  uint32_t *frame = (uint32_t *)data;
-
-  (void)user_data;
-  if (((uint32_t)frame >= 0x20000000U) && ((uint32_t)frame < 0x2000E000U) &&
-      ((SCB->ICSR & SCB_ICSR_RETTOBASE_Msk) != 0U)) {
-    frame[6] = (uint32_t)rescue_from_thread & ~1U;      /* pc */
-    frame[7] = 0x01000000U;                             /* xpsr: Thumb */
-    return 0U;
-  }
-  rescue();
-  return 0U;
-}
-
-static uint32_t cb_assertion(void *data, void *user_data) {
-
-  (void)data;
-  (void)user_data;
-  rescue();
-  return 0U;
-}
-
-/* CH_CFG_SYSTEM_HALT_HOOK.*/
-void selftest_halt_hook(const char *reason) {
-
-  (void)reason;
-  rescue();
-}
-
 /* Runs on the platform's stack, before the platform starts the OS.*/
 void ing916_app_init(void) {
 
-  if (rescue_flag == RESCUE_MAGIC) {
-    rescue_flag = 0U;
-    ing916JumpToBootloader();
-  }
-  rescue_flag = 0U;
-
-  platform_set_evt_callback(PLATFORM_CB_EVT_HARD_FAULT, cb_hard_fault, NULL);
-  platform_set_evt_callback(PLATFORM_CB_EVT_ASSERTION, cb_assertion, NULL);
+  rescue_init();
 }
 
 /*===========================================================================*/

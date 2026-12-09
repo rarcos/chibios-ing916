@@ -14,6 +14,7 @@ PLATFORMSRC_ING916 := $(ING916_HAL)/hal_lld.c \
                       $(ING916_HAL)/ing916_irq.c \
                       $(ING916_HAL)/hal_st_lld.c \
                       $(ING916_HAL)/hal_pal_lld.c \
+                      $(ING916_HAL)/hal_usb_lld.c \
                       $(INGCHIPS_SDK)/src/FWlib/peripheral_sysctrl.c \
                       $(INGCHIPS_SDK)/src/FWlib/peripheral_pinctrl.c \
                       $(INGCHIPS_SDK)/src/FWlib/peripheral_gpio.c
