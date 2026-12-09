@@ -3,8 +3,8 @@
 This is a ChibiOS/RT port for the INGCHIPS ING9168x, the chip in the ZUOYA GMK68 and PMO P75 keyboards. Its goal is QMK
 support: QMK runs on ARM chips through ChibiOS.
 
-**Status: it builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL), interrupt routing and a USB
-device driver are written, with a self-test image and a USB serial test image. No flash or keyboard drivers yet.
+**Status: it builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL), interrupt routing, a USB
+device driver and a flash (EFL) driver are written, each with a test image. No keyboard drivers yet.
 
 > **Do not flash anything from here until you have a tested recovery path** (SWD, or the ING916 ROM loader through its boot
 > strap pin). The vendor bootloader can only be entered from a running app, and a firmware that crashes early leaves no way
@@ -68,6 +68,25 @@ Endpoints 0 to 5. At start the driver sets the USB clock to 48 MHz (PLL / n, fai
 of 48 MHz), raises the AHB clock to PLL/4 if it is under 30 MHz (as the SDK's USB example does), switches pads 16/17 to USB and
 enables the PHY's D+ pull-up. Every busy wait in the driver is bounded.
 
+### Flash (settings storage)
+
+`hal_efl_lld.c` is a ChibiOS EFL driver, the interface QMK's wear-leveling storage (`WEAR_LEVELING_DRIVER = embedded_flash`)
+uses for keymaps and VIA data.
+
+* **It exposes only the settings area**, not the chip's flash: by default 0x02069000–0x02076FFF, 14 sectors of 4 KB, the
+  sectors the stock P75 firmware itself erases and rewrites at run time. Offset 0 of the device is 0x02069000, so no call through
+  the driver can reach the platform binary, the app or the bootloader. The sector just below the bootloader (0x02077000) is used
+  by neither stock firmware and is left out in case the bootloader uses it. The window can be moved with `ING916_EFL_BASE` /
+  `ING916_EFL_SIZE` in `mcuconf.h`; compile-time checks keep it clear of the app area and the bootloader.
+* **Erase and program use the SDK's routines** (`BSP/eflash.c`), which call the chip's mask ROM, and are called the same way
+  the stock firmware calls them: sector erase with interrupts enabled (the stock firmware does the same, so the ROM must handle
+  it), page programming with interrupts masked per page, then a cache flush so memory-mapped reads see the new data.
+* **Erases block.** `flashStartEraseSector()` returns when the sector is erased; `flashQueryErase()` returns the result.
+* Programming can only clear bits. Setting a 0 bit back to 1 fails with `FLASH_ERROR_PROGRAM` and writes nothing, which is what
+  wear leveling expects. Source data may be anywhere: it is copied to RAM first, as the ROM requires.
+
+For QMK, the device size has to be given explicitly: `WEAR_LEVELING_EFL_FLASH_SIZE = ING916_EFL_SIZE`.
+
 ### Memory
 
 Same layout as the stock GMK68 firmware, so the platform and vendor bootloader see what they expect:
@@ -76,6 +95,7 @@ Same layout as the stock GMK68 firmware, so the platform and vendor bootloader s
 | --- | --- |
 | 0x02002000 | platform binary, noos_mini bundle v2.3.39 |
 | 0x02027000 – 0x02069000 | app image (ends below the P75 firmware's first settings sector) |
+| 0x02069000 – 0x02077000 | settings area, the flash driver's device |
 | 0x02078000 | vendor USB bootloader |
 | 0x20000000 – 0x200043B4 | platform RAM |
 | 0x200043B8 – 0x2000DE08 | app RAM: exception stack, main() stack, data, bss, heap |
@@ -92,24 +112,25 @@ in platform RAM get a long-branch veneer).
 | `os/common/startup/ARMCMx/compilers/GCC/ld/ING9168xx_app.ld` | Memory layout |
 | `os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk` | Startup makefile fragment |
 | `os/common/startup/ARMCMx/devices/ING916/cmparams.h` | Cortex-M4F parameters |
-| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`) |
+| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
+| `demos/ING916-efl/` | Flash driver test image |
 | `demos/common/rescue.c` | Crash rescue shared by the demos: fault, assertion or halt → vendor bootloader |
 | `tools/fetch_deps.sh` | Fetches the INGCHIPS SDK and QMK (with its ChibiOS) at pinned commits into `ext/` |
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
-The port uses the SDK's register definitions and three of its FWlib drivers (sysctrl, pinctrl, gpio), which are Apache-2.0 like
-ChibiOS's HAL. `ing916_otg.h` is derived from ChibiOS's OTGv1 register header.
+The port uses the SDK's register definitions, three of its FWlib drivers (sysctrl, pinctrl, gpio) and its flash routines
+(`BSP/eflash.c`), which are Apache-2.0 like ChibiOS's HAL. `ing916_otg.h` is derived from ChibiOS's OTGv1 register header.
 
 ## Building
 
 ```sh
 tools/fetch_deps.sh                 # once: ext/ING918XX_SDK_SOURCE and ext/qmk_firmware
-cd demos/ING916-selftest            # or demos/ING916-usb-cdc
+cd demos/ING916-selftest            # or demos/ING916-usb-cdc, demos/ING916-efl
 make
 ```
 
@@ -164,6 +185,34 @@ interrupt IN endpoint. Like the self-test, it ends in the vendor bootloader, and
 Before jumping, it detaches from the bus for 100 ms, then leaves the USB block running with its interrupt masked, the way the
 stock firmware leaves it.
 
+## The flash test
+
+`demos/ING916-efl` erases and programs **only the last sector of the settings area** (0x02076000). The stock P75 firmware
+keeps settings there too, so going back to the stock firmware afterwards may reset some of them. It reports the same way as
+the self-test:
+
+| Bootloader appears | Meaning |
+| --- | --- |
+| after ~4–5 s | All tests passed |
+| after ~10–12 s | A test failed; the number is in `efl_result.failed_test` (SWD) |
+| in under 1 s | A fault, assertion or ChibiOS halt |
+| after ~20 s | A test hung |
+
+The tests:
+
+1. The descriptor is the settings window, erased-is-one.
+2. A sector erase, timed, then checked both by `flashVerifyErase()` and by reading.
+3. A 2-byte write (the size QMK's wear leveling uses), read back from the memory map and through the driver.
+4. An unaligned 3-byte write leaves the bytes around it erased.
+5. 300 bytes across a 256-byte page boundary.
+6. Clearing more bits of a written byte works; setting a bit back to 1 is refused and leaves the byte as it was.
+7. Programming from data stored in flash.
+8. A second erase leaves the sector clean.
+9. The neighbouring sector is unchanged.
+
+`efl_result` also records the erase time in core cycles and the system ticks counted during it, which shows how far an erase
+holds up interrupts (readable over SWD).
+
 ## Assumptions not yet checked on hardware
 
 * The platform ignores word 0 of the app image (or sets MSP from it, which also works).
@@ -180,12 +229,16 @@ stock firmware leaves it.
     `usbConnectBus()`.
   * The vendor bootloader re-initializes the USB block itself after the jump.
   * Suspend: transfers are stopped, but the PHY clock is not gated (the SDK gates it), so suspend current is not minimal.
+* Flash:
+  * The ROM sector erase is safe with interrupts enabled, as the stock firmware's use of it implies. How long it holds off
+    interrupts (system ticks, USB, Bluetooth) is not known yet; the flash test measures it.
+  * Sector 0x02077000 does not need to be kept for the bootloader; until that is known, the driver leaves it out.
 
 ## Next steps
 
 1. Run the self-test, once a recovery path exists.
 2. Run the USB test; then a HID keyboard on the same driver.
-3. Flash (EFL) driver for QMK's settings storage, on the SDK's flash routines.
+3. Run the flash test.
 4. Keyboard matrix: GPIO scanning first, the hardware keyscan block later.
 5. QMK platform files: MCU entry, board definition, bootloader jump (`ing916JumpToBootloader()`).
 6. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up

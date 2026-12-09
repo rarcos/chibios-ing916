@@ -47,6 +47,20 @@
 
 /* Vendor USB bootloader (GMK68 / P75 firmware layout).*/
 #define ING916_BOOTLOADER_BASE              0x02078000U
+
+/* Flash geometry (SDK eflash.h).*/
+#define ING916_FLASH_SECTOR_SIZE            4096U
+#define ING916_FLASH_PAGE_SIZE              256U
+
+/* End of the app image area (the linker script's flash0 limit).*/
+#define ING916_APP_FLASH_END                0x02069000U
+
+/* Settings area: the sectors the stock P75 firmware erases and rewrites at
+   run time, 0x02069000-0x02076FFF. The sector below the bootloader
+   (0x02077000) is used by neither stock firmware and is left alone, in
+   case the bootloader uses it.*/
+#define ING916_SETTINGS_BASE                0x02069000U
+#define ING916_SETTINGS_SIZE                0x0000E000U
 /** @} */
 
 #endif /* ING916_REGISTRY_H */
