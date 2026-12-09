@@ -32,10 +32,34 @@
 #ifndef ING916_RESCUE_H
 #define ING916_RESCUE_H
 
+#include <stdint.h>
+
+/** @brief  Kinds of failure in ing916_crash.kind.*/
+#define ING916_CRASH_HARD_FAULT     1U
+#define ING916_CRASH_ASSERTION      2U      /* text = file, line = line.*/
+#define ING916_CRASH_HALT           3U      /* text = chSysHalt() reason.*/
+#define ING916_CRASH_RESCUE         4U      /* ing916Rescue() called directly.*/
+#define ING916_CRASH_BOOTLOADER     5U      /* app asked for the bootloader.*/
+
+/** @brief  Failure record, filled in before the rescue acts.*/
+typedef struct {
+  uint32_t      magic;      /* 0x48535243 "CRSH" once filled in.*/
+  uint32_t      kind;
+  uint32_t      count;
+  uint32_t      frame[8];   /* r0 r1 r2 r3 r12 lr pc xpsr of a hard fault.*/
+  uint32_t      cfsr, hfsr, mmfar, bfar, icsr;
+  const char    *text;
+  int           line;
+} ing916_crash_t;
+
+extern volatile ing916_crash_t ing916_crash;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
   void ing916RescueInit(void);
+  void ing916RescueRecord(uint32_t kind, const uint32_t *frame,
+                          const char *text, int line);
   void ing916Rescue(void);
   void ing916RescueHaltHook(const char *reason);
 #ifdef __cplusplus

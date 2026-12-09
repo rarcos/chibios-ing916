@@ -3,9 +3,13 @@
 This is a ChibiOS/RT port for the INGCHIPS ING9168x, the chip in the ZUOYA GMK68 and PMO P75 keyboards. Its goal is QMK
 support: QMK runs on ARM chips through ChibiOS.
 
-**Status: it builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL), interrupt routing, a USB
-device driver and a flash (EFL) driver are written, each with a test image. QMK builds on it for the GMK68
-([QMK](#qmk) below).
+**Status: QMK runs on it on a GMK68 (2026-12-09)**: the keyboard boots, enumerates as a QMK keyboard over the port's USB
+driver and types ([QMK](#qmk) below). The kernel, the system tick, GPIO (PAL), interrupt routing and the USB device driver
+are therefore exercised by QMK; the flash (EFL) driver, the self-test and the USB test images have not been run on their own
+yet.
+
+The first boot failed on a platform assertion: the vendor platform allocates 2496 bytes before the kernel starts (most of it
+a 64 x 32 byte message queue) and the early arena was 2048 bytes. `ING916_GEN_OS_EARLY_ARENA_SIZE` is now 4096.
 
 > **Set up the recovery path before flashing anything from here.** The vendor bootloader can only be entered from a running app, and
 > a firmware that crashes early leaves no way back without one. The test images try hard to end in the bootloader (see below),
@@ -121,7 +125,7 @@ in platform RAM get a long-branch veneer).
 | `os/hal/ports/INGCHIPS/ING916/ing916_sdk_*.c` | Compile the SDK sources the port uses, with their warnings off (QMK builds with `-Werror`) |
 | `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
-| `os/various/ingchips/ing916_rescue.c` | Optional crash rescue: fault, assertion or halt → vendor bootloader. Used by the demos and the QMK board |
+| `os/various/ingchips/ing916_rescue.c` | Optional crash rescue: fault, assertion or halt → vendor bootloader. Used by the demos and the QMK board. It records what happened in `ing916_crash` first; with `-DING916_RESCUE_STOP=TRUE` it stops there instead, for a debugger to read over SWD |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
@@ -270,8 +274,9 @@ holds up interrupts (readable over SWD).
 1. Run the self-test (the recovery path now exists, see above).
 2. Run the USB test; then a HID keyboard on the same driver.
 3. Run the flash test.
-4. QMK on the GMK68 (keyboard matrix by GPIO scanning, USB HID, VIA, EEPROM): written, see [QMK](#qmk). The hardware
-   keyscan block could replace GPIO scanning later.
+4. QMK on the GMK68 (keyboard matrix by GPIO scanning, USB HID, VIA, EEPROM): **runs and types** (2026-12-09), see
+   [QMK](#qmk). VIA, EEPROM (wear-leveling through the EFL driver), NKRO and the bootloader jump still need checking. The
+   hardware keyscan block could replace GPIO scanning later.
 5. Lighting: the RGB chain on GPIO28 (SPI data) with power on GPIO18/27.
 6. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.

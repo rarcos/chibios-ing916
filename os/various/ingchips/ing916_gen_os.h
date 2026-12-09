@@ -25,9 +25,12 @@
 /**
  * @brief   Size of the arena used for platform allocations made before
  *          the kernel starts (gen_os malloc, queues, events).
+ * @note    The GMK68's platform uses 2496 bytes (measured over SWD), most
+ *          of it a 64 x 32 byte message queue. Running out raises a
+ *          platform assertion in gen_malloc() before the app starts.
  */
 #if !defined(ING916_GEN_OS_EARLY_ARENA_SIZE) || defined(__DOXYGEN__)
-#define ING916_GEN_OS_EARLY_ARENA_SIZE      2048U
+#define ING916_GEN_OS_EARLY_ARENA_SIZE      4096U
 #endif
 
 /**

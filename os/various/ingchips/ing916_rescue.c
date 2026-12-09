@@ -21,6 +21,18 @@
 #include "ing916_rescue.h"
 
 #define RESCUE_MAGIC                0x52455343U     /* "RESC" */
+#define CRASH_MAGIC                 0x48535243U     /* "CRSH" */
+
+/* Set ING916_RESCUE_STOP to TRUE (e.g. -DING916_RESCUE_STOP=TRUE) to stop in a
+   loop after recording the failure instead of jumping to the bootloader, so
+   that a debugger can read ing916_crash and the stack over SWD.*/
+#if !defined(ING916_RESCUE_STOP)
+#define ING916_RESCUE_STOP          FALSE
+#endif
+
+/* What went wrong, for a debugger. Not preserved across the jump to the
+   vendor bootloader (its stack overlaps app RAM).*/
+volatile ing916_crash_t ing916_crash;
 
 /* .ram0 is not cleared at startup, so this survives a soft reset.*/
 static volatile uint32_t rescue_flag __attribute__((section(".ram0")));
@@ -31,9 +43,40 @@ static volatile uint32_t rescue_flag __attribute__((section(".ram0")));
  *          the rescue flag and resets, so the next boot jumps (this depends
  *          on RAM surviving platform_reset(), not verified yet).
  */
+/**
+ * @brief   Fills in ing916_crash.
+ * @param[in] frame     exception frame (8 words) or NULL
+ * @param[in] text      file name or reason, or NULL
+ */
+void ing916RescueRecord(uint32_t kind, const uint32_t *frame, const char *text, int line) {
+
+  ing916_crash.kind  = kind;
+  ing916_crash.count++;
+  if (frame != NULL) {
+    for (unsigned i = 0U; i < 8U; i++) {
+      ing916_crash.frame[i] = frame[i];
+    }
+  }
+  ing916_crash.cfsr  = SCB->CFSR;
+  ing916_crash.hfsr  = SCB->HFSR;
+  ing916_crash.mmfar = SCB->MMFAR;
+  ing916_crash.bfar  = SCB->BFAR;
+  ing916_crash.icsr  = SCB->ICSR;
+  ing916_crash.text  = text;
+  ing916_crash.line  = line;
+  ing916_crash.magic = CRASH_MAGIC;
+}
+
 void ing916Rescue(void) {
 
   __disable_irq();
+#if ING916_RESCUE_STOP == TRUE
+  if (ing916_crash.magic != CRASH_MAGIC) {
+    ing916RescueRecord(ING916_CRASH_RESCUE, NULL, NULL, 0);
+  }
+  while (true) {
+  }
+#endif
   if (__get_IPSR() == 0U) {
     ing916JumpToBootloader();
   }
@@ -58,6 +101,11 @@ static uint32_t cb_hard_fault(void *data, void *user_data) {
   uint32_t *frame = (uint32_t *)data;
 
   (void)user_data;
+  ing916RescueRecord(ING916_CRASH_HARD_FAULT,
+         (((uint32_t)frame >= 0x20000000U) && ((uint32_t)frame < 0x2000E000U)) ? frame : NULL, NULL, 0);
+#if ING916_RESCUE_STOP == TRUE
+  ing916Rescue();
+#endif
   if (((uint32_t)frame >= 0x20000000U) && ((uint32_t)frame < 0x2000E000U) &&
       ((SCB->ICSR & SCB_ICSR_RETTOBASE_Msk) != 0U)) {
     frame[6] = (uint32_t)rescue_from_thread & ~1U;      /* pc */
@@ -69,9 +117,10 @@ static uint32_t cb_hard_fault(void *data, void *user_data) {
 }
 
 static uint32_t cb_assertion(void *data, void *user_data) {
+  const assertion_info_t *a = (const assertion_info_t *)data;
 
-  (void)data;
   (void)user_data;
+  ing916RescueRecord(ING916_CRASH_ASSERTION, NULL, a != NULL ? a->file_name : NULL, a != NULL ? a->line_no : 0);
   ing916Rescue();
   return 0U;
 }
@@ -81,7 +130,7 @@ static uint32_t cb_assertion(void *data, void *user_data) {
  */
 void ing916RescueHaltHook(const char *reason) {
 
-  (void)reason;
+  ing916RescueRecord(ING916_CRASH_HALT, NULL, reason, 0);
   ing916Rescue();
 }
 
