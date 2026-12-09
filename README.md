@@ -173,7 +173,14 @@ QMK uses this repository as a submodule, `lib/chibios-ing916`, in the `gmk68` br
 * `platforms/chibios/boards/GENERIC_ING9168XX/`: kernel settings the port needs (1024 Hz periodic tick,
   `CORTEX_SIMPLIFIED_PRIORITY`, heap and dynamic threads for gen_os), the crash rescue, and the wear-leveling size.
 * `keyboards/zuoya/gmk68/`: the keyboard. Matrix 5×17 `ROW2COL`, 65% ANSI layout, VIA, EEPROM in flash,
-  `QK_BOOT`/bootmagic → vendor bootloader.
+  `QK_BOOT`/bootmagic → vendor bootloader, RGB Matrix on the 68 LEDs.
+* `platforms/chibios/drivers/vendor/INGCHIPS/ING916/ws2812_vendor.c`: a WS2812 driver on the AHB SPI controller with
+  DMA (this port's `ing916_sdk_ssp.c`, `_dma.c` and `_pwm.c`), four SPI bits per LED bit, as the stock firmware drives
+  the GMK68's LEDs.
+
+**Don't time delays with the DWT cycle counter.** A debugger can stop it: pyOCD writes DEMCR = 0 when it detaches,
+which clears TRCENA. QMK's matrix delay (`wait_us()`, then `chSysPolledDelayX()`) spun on it forever, and the keyboard
+froze while still on USB. The GMK68 now counts instructions instead (qmk_firmware 40c1c4277b).
 
 To build QMK against a local checkout of the port instead of the submodule, pass `CHIBIOS_ING916=/path/to/chibios-ing916`.
 
@@ -266,35 +273,42 @@ enables the USB interrupt itself. What it needs, all found the hard way on 2026-
   (`SYSCTRL_EnableConfigClocksAfterWakeup(1, 70, 3, 2, 0)`) and resets the chip, which boots the app again. The bit
   survives a reset but not a power cycle, so the first jump after power-up may only restart the app.
 
-## Assumptions not yet checked on hardware
+## Assumptions
 
-* The platform ignores word 0 of the app image (or sets MSP from it, which also works).
-* The tick reference is 32768 Hz (self-test 2).
-* GPIO `DoutSet`/`DoutClear` are write-1-to-set/clear registers. The SDK writes them with `|=`, which gives the same result
-  only if they are. PAL isn't exercised by the self-test.
-* RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue paths).
-* USB:
-  * The core writes a SETUP packet at the start of EP0's DMA buffer, as the SDK assumes, and tolerates EP0 OUT being
-    reprogrammed while enabled (the SDK and Linux's dwc2 driver both do this). Three back-to-back SETUPs would be read wrongly.
-  * The core's FIFO RAM holds the SDK layout (256 words); a debug build asserts on `GHWCFG3`.
-  * Suspend: transfers are stopped, but the PHY clock is not gated (the SDK gates it), so suspend current is not minimal.
-* Flash:
-  * The ROM sector erase is safe with interrupts enabled, as the stock firmware's use of it implies. How long it holds off
-    interrupts (system ticks, USB, Bluetooth) is not known yet; the flash test measures it.
-  * Sector 0x02077000 does not need to be kept for the bootloader; until that is known, the driver leaves it out.
+Checked by running QMK on the GMK68 (2026-12-09):
+
+* The platform ignores word 0 of the app image, or sets MSP from it: the app boots.
+* GPIO `DoutSet`/`DoutClear` are write-1-to-set/clear registers (the SDK writes them with `|=`): QMK drives the matrix rows
+  and the LED power pins through PAL, and the matrix reads right.
+* USB: the core writes a SETUP packet at the start of EP0's DMA buffer and tolerates EP0 OUT being reprogrammed while
+  enabled; it enumerates, and VIA's control transfers work. The FIFO RAM holds the SDK layout: the `swddebug` build,
+  which asserts on `GHWCFG3`, runs.
+* Flash: the ROM sector erase is safe with interrupts enabled; QMK's wear-leveling writes (VIA remaps, lighting
+  settings) go through while the keyboard keeps typing, and the settings survive a power cycle.
+
+Not checked yet:
+
+* The tick reference is 32768 Hz (self-test 2). QMK's timing looks right, but it hasn't been measured.
+* RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
+  paths).
+* USB: three back-to-back SETUPs would be read wrongly. Suspend stops transfers but doesn't gate the PHY clock (the SDK
+  gates it), so suspend current is not minimal. Suspend, resume and remote wake-up haven't been tried.
+* Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it. Whether
+  sector 0x02077000 can be used: the bootloader may need it, so the driver leaves it out.
 
 ## Next steps
 
-1. Run the self-test (the recovery path now exists, see above).
-2. Run the USB test; then a HID keyboard on the same driver.
-3. Run the flash test.
-4. QMK on the GMK68 (keyboard matrix by GPIO scanning, USB HID, VIA, EEPROM): **runs and types** (2026-12-09), see
-   [QMK](#qmk). VIA, EEPROM (wear-leveling through the EFL driver), NKRO and the bootloader jump still need checking. The
-   hardware keyscan block could replace GPIO scanning later.
-5. Lighting: the RGB chain on GPIO28 (SPI data) with power on GPIO18/27.
-6. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
+1. QMK on the GMK68, wired: **works** (2026-12-09), see [QMK](#qmk). Tested: the matrix, USB HID, NKRO, media keys,
+   VIA, EEPROM, the bootloader jump, bootmagic, and RGB lighting with its settings kept across a replug. Open:
+   * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
+     If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
+   * Suspend, resume and remote wake-up are untested, and the PHY clock isn't gated in suspend.
+   * Optional: the hardware key-scan block instead of GPIO scanning.
+2. The self-test, the USB test and the flash test haven't been run on hardware: QMK came first and covers most of what
+   they check. They are still the way to check a change to the port, and the flash test measures the erase time.
+3. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
-7. Power management: tickless idle with the platform's sleep hooks.
+4. Power management: tickless idle with the platform's sleep hooks.
 
 ## License
 
