@@ -7,10 +7,12 @@ support: QMK runs on ARM chips through ChibiOS.
 device driver and a flash (EFL) driver are written, each with a test image. QMK builds on it for the GMK68
 ([QMK](#qmk) below).
 
-> **Do not flash anything from here until you have a tested recovery path** (SWD, or the ING916 ROM loader through its boot
-> strap pin). The vendor bootloader can only be entered from a running app, and a firmware that crashes early leaves no way
-> back without one. The test images try hard to end in the bootloader (see below), but they can't cover every failure.
-> The procedure is in `gmk68flash`'s RECOVERY.md: on the GMK68 the ROM loader straps (GPIO0, GPIO15) and probably SWD (GPIO3,
+> **Set up the recovery path before flashing anything from here.** The vendor bootloader can only be entered from a running app, and
+> a firmware that crashes early leaves no way back without one. The test images try hard to end in the bootloader (see below),
+> but they can't cover every failure. The recovery path is the ING916 ROM loader plus SWD, **tested on a GMK68 on 2026-12-09**:
+> the whole flash was backed up and the app area rewritten over SWD with a Raspberry Pi Pico as the probe, and the keyboard
+> booted from it. The procedure is in [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md):
+> hold the GPIO0 strap and tap the RS (reset) pad, then use `swd_dump.py` and `swd_flash.py`. The strap (GPIO0) and SWD (GPIO3,
 > GPIO4) are keyboard matrix columns, reachable from the switch sockets. The test images leave those pins alone.
 
 ## How the port fits on the chip
@@ -265,7 +267,7 @@ holds up interrupts (readable over SWD).
 
 ## Next steps
 
-1. Run the self-test, once a recovery path exists.
+1. Run the self-test (the recovery path now exists, see above).
 2. Run the USB test; then a HID keyboard on the same driver.
 3. Run the flash test.
 4. QMK on the GMK68 (keyboard matrix by GPIO scanning, USB HID, VIA, EEPROM): written, see [QMK](#qmk). The hardware
