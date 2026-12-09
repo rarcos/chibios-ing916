@@ -9,6 +9,8 @@ device driver and a flash (EFL) driver are written, each with a test image. No k
 > **Do not flash anything from here until you have a tested recovery path** (SWD, or the ING916 ROM loader through its boot
 > strap pin). The vendor bootloader can only be entered from a running app, and a firmware that crashes early leaves no way
 > back without one. The test images try hard to end in the bootloader (see below), but they can't cover every failure.
+> The procedure is in `gmk68flash`'s RECOVERY.md: on the GMK68 the ROM loader straps (GPIO0, GPIO15) and probably SWD (GPIO3,
+> GPIO4) are keyboard matrix columns, reachable from the switch sockets. The test images leave those pins alone.
 
 ## How the port fits on the chip
 
