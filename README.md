@@ -135,8 +135,9 @@ in platform RAM get a long-branch veneer).
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
-The port uses the SDK's register definitions, three of its FWlib drivers (sysctrl, pinctrl, gpio), its flash routines
-(`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's HAL. The 34 files it needs are
+The port uses the SDK's register definitions, six of its FWlib drivers (sysctrl, pinctrl, gpio, and ssp, dma and pwm
+for drivers that use the SPI controller with DMA, such as QMK's WS2812 driver; dma needs pwm), its flash routines
+(`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's HAL. The 37 files it needs are
 copied into `os/common/ext/INGCHIPS`, so the port builds without an SDK checkout. `ing916_otg.h` is derived from ChibiOS's
 OTGv1 register header.
 

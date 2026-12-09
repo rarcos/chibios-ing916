@@ -36,6 +36,7 @@ src/BSP/eflash.c
 src/BSP/eflash.h
 src/FWlib/peripheral_adc.h
 src/FWlib/peripheral_comparator.h
+src/FWlib/peripheral_dma.c
 src/FWlib/peripheral_dma.h
 src/FWlib/peripheral_efuse.h
 src/FWlib/peripheral_gpio.c
@@ -47,9 +48,11 @@ src/FWlib/peripheral_pdm.h
 src/FWlib/peripheral_pinctrl.c
 src/FWlib/peripheral_pinctrl.h
 src/FWlib/peripheral_pte.h
+src/FWlib/peripheral_pwm.c
 src/FWlib/peripheral_pwm.h
 src/FWlib/peripheral_qdec.h
 src/FWlib/peripheral_rtc.h
+src/FWlib/peripheral_ssp.c
 src/FWlib/peripheral_ssp.h
 src/FWlib/peripheral_sysctrl.c
 src/FWlib/peripheral_sysctrl.h
