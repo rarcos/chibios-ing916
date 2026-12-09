@@ -48,7 +48,11 @@
 #include "ch.h"
 #include "hal.h"
 #include "platform_api.h"
+/* SDK header, unmodified: one of its declarations is not a prototype.*/
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstrict-prototypes"
 #include "port_gen_os_driver.h"
+#pragma GCC diagnostic pop
 #include "ing916_gen_os.h"
 
 /*===========================================================================*/

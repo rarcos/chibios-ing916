@@ -39,7 +39,7 @@
 #include "hal.h"
 #include "platform_api.h"
 #include "ing916_gen_os.h"
-#include "rescue.h"
+#include "ing916_rescue.h"
 
 /*===========================================================================*/
 /* Result reporting.                                                         */
@@ -61,7 +61,7 @@ volatile struct {
 /* Runs on the platform's stack, before the platform starts the OS.*/
 void ing916_app_init(void) {
 
-  rescue_init();
+  ing916RescueInit();
 }
 
 /*===========================================================================*/

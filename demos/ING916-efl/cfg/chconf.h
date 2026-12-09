@@ -796,8 +796,8 @@
  *          the system is halted.
  */
 #define CH_CFG_SYSTEM_HALT_HOOK(reason) {                                   \
-  extern void rescue_halt_hook(const char *r);                              \
-  rescue_halt_hook(reason);                                                 \
+  extern void ing916RescueHaltHook(const char *r);                          \
+  ing916RescueHaltHook(reason);                                             \
 }
 
 /**

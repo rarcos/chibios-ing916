@@ -74,13 +74,9 @@ MCU     = cortex-m4
 
 ING916_PORT  := $(abspath ../..)
 CHIBIOS      := $(ING916_PORT)/ext/qmk_firmware/lib/chibios
-INGCHIPS_SDK := $(ING916_PORT)/ext/ING918XX_SDK_SOURCE
 CONFDIR      := ./cfg
 BUILDDIR     := ./build
 DEPDIR       := ./.dep
-
-# Platform bundle the app runs on (must match the keyboard).
-ING916_BUNDLE := $(INGCHIPS_SDK)/bundles/noos_mini/ING9168xx
 
 # Licensing files.
 include $(CHIBIOS)/os/license/license.mk
@@ -100,8 +96,6 @@ LDSCRIPT = $(STARTUPLD_ING916)/ING9168xx_app.ld
 
 # C sources.
 CSRC = $(ALLCSRC) \
-       $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
-       ../common/rescue.c \
        main.c
 
 # C++ sources.
@@ -114,9 +108,7 @@ ASMSRC = $(ALLASMSRC)
 ASMXSRC = $(ALLXASMSRC)
 
 # Inclusion directories.
-INCDIR = $(CONFDIR) $(ALLINC) ../common \
-         $(ING916_PORT)/os/various/ingchips \
-         $(INGCHIPS_SDK)/src/Tools
+INCDIR = $(CONFDIR) $(ALLINC)
 
 # Define C warning options here.
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes
@@ -172,19 +164,15 @@ $(PLATFORM_SYMS): $(ING916_BUNDLE)/apis.json $(ING916_PORT)/tools/apis2ld.py
 
 $(BUILDDIR)/$(PROJECT).elf: $(PLATFORM_SYMS)
 
-# An update file the keyboard already accepts, for its header (chip ID and
-# HW/SW strings). Not part of this repository.
-UPDATE_TEMPLATE ?= $(ING916_PORT)/../P75_GMK68_3057_with_header.bin
+# The update file for gmk68flash.py (128-byte INGCHIPS header + app). The
+# header's fixed fields default to those the GMK68 3057 accepts; set
+# UPDATE_TEMPLATE to an update file to take them from it instead.
+MKUPDATE_FLAGS := $(if $(UPDATE_TEMPLATE),--template $(UPDATE_TEMPLATE))
 
-ifneq ($(wildcard $(UPDATE_TEMPLATE)),)
 POST_MAKE_ALL_RULE_HOOK: $(BUILDDIR)/$(PROJECT)_update.bin
 
 $(BUILDDIR)/$(PROJECT)_update.bin: $(BUILDDIR)/$(PROJECT).bin $(ING916_PORT)/tools/mkupdate.py
-	python3 -I $(ING916_PORT)/tools/mkupdate.py $(UPDATE_TEMPLATE) $< $@
-else
-POST_MAKE_ALL_RULE_HOOK:
-	@echo "No UPDATE_TEMPLATE ($(UPDATE_TEMPLATE)): update file not written"
-endif
+	python3 -I $(ING916_PORT)/tools/mkupdate.py $(MKUPDATE_FLAGS) $< $@
 
 #
 # Custom rules

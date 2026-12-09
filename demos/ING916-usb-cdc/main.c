@@ -41,7 +41,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "ing916_gen_os.h"
-#include "rescue.h"
+#include "ing916_rescue.h"
 #include "usbcfg.h"
 
 #define START_FAIL_DELAY_MS         1500U
@@ -51,7 +51,7 @@
 /* Runs on the platform's stack, before the platform starts the OS.*/
 void ing916_app_init(void) {
 
-  rescue_init();
+  ing916RescueInit();
 }
 
 /*

@@ -5,7 +5,9 @@
 # Needs:
 #   CHIBIOS          ChibiOS tree
 #   ING916_PORT      root of this port
-#   INGCHIPS_SDK     ING918XX_SDK_SOURCE checkout (pinned, see tools/fetch_deps.sh)
+#   INGCHIPS_SDK     INGCHIPS SDK files (default: the copy in os/common/ext)
+
+INGCHIPS_SDK ?= $(ING916_PORT)/os/common/ext/INGCHIPS
 
 STARTUPSRC = $(CHIBIOS)/os/common/startup/ARMCMx/compilers/GCC/crt1.c
 

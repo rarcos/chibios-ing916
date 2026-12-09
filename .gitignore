@@ -1,4 +1,4 @@
-ext/
+/ext/
 build/
 .dep/
 __pycache__/

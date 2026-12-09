@@ -18,7 +18,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "platform_api.h"
-#include "rescue.h"
+#include "ing916_rescue.h"
 
 #define RESCUE_MAGIC                0x52455343U     /* "RESC" */
 
@@ -31,7 +31,7 @@ static volatile uint32_t rescue_flag __attribute__((section(".ram0")));
  *          the rescue flag and resets, so the next boot jumps (this depends
  *          on RAM surviving platform_reset(), not verified yet).
  */
-void rescue(void) {
+void ing916Rescue(void) {
 
   __disable_irq();
   if (__get_IPSR() == 0U) {
@@ -64,7 +64,7 @@ static uint32_t cb_hard_fault(void *data, void *user_data) {
     frame[7] = 0x01000000U;                             /* xpsr: Thumb */
     return 0U;
   }
-  rescue();
+  ing916Rescue();
   return 0U;
 }
 
@@ -72,17 +72,17 @@ static uint32_t cb_assertion(void *data, void *user_data) {
 
   (void)data;
   (void)user_data;
-  rescue();
+  ing916Rescue();
   return 0U;
 }
 
 /**
  * @brief   CH_CFG_SYSTEM_HALT_HOOK target.
  */
-void rescue_halt_hook(const char *reason) {
+void ing916RescueHaltHook(const char *reason) {
 
   (void)reason;
-  rescue();
+  ing916Rescue();
 }
 
 /**
@@ -90,7 +90,7 @@ void rescue_halt_hook(const char *reason) {
  * @note    Runs on the platform's stack, before the platform starts the OS:
  *          call it from ing916_app_init().
  */
-void rescue_init(void) {
+void ing916RescueInit(void) {
 
   if (rescue_flag == RESCUE_MAGIC) {
     rescue_flag = 0U;

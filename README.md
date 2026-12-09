@@ -4,7 +4,8 @@ This is a ChibiOS/RT port for the INGCHIPS ING9168x, the chip in the ZUOYA GMK68
 support: QMK runs on ARM chips through ChibiOS.
 
 **Status: it builds, but it has never run on hardware.** The kernel, the system tick, GPIO (PAL), interrupt routing, a USB
-device driver and a flash (EFL) driver are written, each with a test image. No keyboard drivers yet.
+device driver and a flash (EFL) driver are written, each with a test image. QMK builds on it for the GMK68
+([QMK](#qmk) below).
 
 > **Do not flash anything from here until you have a tested recovery path** (SWD, or the ING916 ROM loader through its boot
 > strap pin). The vendor bootloader can only be entered from a running app, and a firmware that crashes early leaves no way
@@ -115,33 +116,59 @@ in platform RAM get a long-branch veneer).
 | `os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk` | Startup makefile fragment |
 | `os/common/startup/ARMCMx/devices/ING916/cmparams.h` | Cortex-M4F parameters |
 | `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`) |
-| `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread |
+| `os/hal/ports/INGCHIPS/ING916/ing916_sdk_*.c` | Compile the SDK sources the port uses, with their warnings off (QMK builds with `-Werror`) |
+| `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
+| `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
+| `os/various/ingchips/ing916_rescue.c` | Optional crash rescue: fault, assertion or halt → vendor bootloader. Used by the demos and the QMK board |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
 | `demos/ING916-efl/` | Flash driver test image |
-| `demos/common/rescue.c` | Crash rescue shared by the demos: fault, assertion or halt → vendor bootloader |
-| `tools/fetch_deps.sh` | Fetches the INGCHIPS SDK and QMK (with its ChibiOS) at pinned commits into `ext/` |
+| `tools/fetch_deps.sh` | Fetches QMK (with its ChibiOS), and the full INGCHIPS SDK, at pinned commits into `ext/` |
+| `tools/vendor_sdk.sh` | Refreshes `os/common/ext/INGCHIPS` from the SDK checkout |
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
-The port uses the SDK's register definitions, three of its FWlib drivers (sysctrl, pinctrl, gpio) and its flash routines
-(`BSP/eflash.c`), which are Apache-2.0 like ChibiOS's HAL. `ing916_otg.h` is derived from ChibiOS's OTGv1 register header.
+The port uses the SDK's register definitions, three of its FWlib drivers (sysctrl, pinctrl, gpio), its flash routines
+(`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's HAL. The 34 files it needs are
+copied into `os/common/ext/INGCHIPS`, so the port builds without an SDK checkout. `ing916_otg.h` is derived from ChibiOS's
+OTGv1 register header.
 
 ## Building
 
 ```sh
-tools/fetch_deps.sh                 # once: ext/ING918XX_SDK_SOURCE and ext/qmk_firmware
+tools/fetch_deps.sh                 # once: ext/qmk_firmware (for its ChibiOS) and ext/ING918XX_SDK_SOURCE
 cd demos/ING916-selftest            # or demos/ING916-usb-cdc, demos/ING916-efl
 make
 ```
 
-Needs `arm-none-eabi-gcc` and Python 3. Output in `build/` (names for the self-test):
+Needs `arm-none-eabi-gcc` and Python 3. The demos only need ChibiOS from `ext/qmk_firmware`; the SDK checkout is only for
+`tools/vendor_sdk.sh`. Output in `build/` (names for the self-test):
 
 * `ing916_selftest.bin`: the raw app image, for 0x02027000.
-* `ing916_selftest_update.bin`: the update file for `gmk68flash.py`. Its header (chip ID, HW/SW strings the bootloader checks)
-  is copied from an update file the keyboard already accepts, by default `../P75_GMK68_3057_with_header.bin` (override with
-  `make UPDATE_TEMPLATE=...`). Without it, only the raw image is built.
+* `ing916_selftest_update.bin`: the update file for `gmk68flash.py`. Its header carries the chip ID and HW/SW strings the
+  bootloader checks; by default they are those of the update files the GMK68 3057 accepts (`ING91680C_TB`,
+  `HS_KB_WH_V01`, `V0.0.1`; `mkupdate.py` reproduces the P75 port's update file byte for byte). `make UPDATE_TEMPLATE=FILE`
+  takes them from another update file instead.
+
+The linker prints "Forcing branch to absolute symbol in Thumb mode" for calls into the platform API. That is expected: the
+symbols come from `apis.json` as plain addresses, all with the Thumb bit set, so the calls are right.
+
+## QMK
+
+QMK uses this repository as a submodule, `lib/chibios-ing916`, in the `gmk68` branch of
+[rarcos/qmk_firmware](https://github.com/rarcos/qmk_firmware). On the QMK side:
+
+* `platforms/chibios/mcu_selection.mk`: the `ING916` processor. It takes the startup files, `platform.mk` and the linker
+  script from this port (`platform.mk` honours a preset `STARTUP_MK` and an `MCU_LDSCRIPT_PATH`).
+* `platforms/chibios/vendors/INGCHIPS/`: `GPn` pin names (GPIO*n* of the chip), generation of `platform_syms.ld`, and a
+  `*_update.bin` next to the `.bin`.
+* `platforms/chibios/boards/GENERIC_ING9168XX/`: kernel settings the port needs (1024 Hz periodic tick,
+  `CORTEX_SIMPLIFIED_PRIORITY`, heap and dynamic threads for gen_os), the crash rescue, and the wear-leveling size.
+* `keyboards/zuoya/gmk68/`: the keyboard. Matrix 5×17 `ROW2COL`, 65% ANSI layout, VIA, EEPROM in flash,
+  `QK_BOOT`/bootmagic → vendor bootloader.
+
+To build QMK against a local checkout of the port instead of the submodule, pass `CHIBIOS_ING916=/path/to/chibios-ing916`.
 
 ## The self-test
 
@@ -204,7 +231,7 @@ The tests:
 
 1. The descriptor is the settings window, erased-is-one.
 2. A sector erase, timed, then checked both by `flashVerifyErase()` and by reading.
-3. A 2-byte write (the size QMK's wear leveling uses), read back from the memory map and through the driver.
+3. A 2-byte write (QMK's wear leveling writes 4 bytes at a time; the ROM routine takes any size), read back from the memory map and through the driver.
 4. An unaligned 3-byte write leaves the bytes around it erased.
 5. 300 bytes across a 256-byte page boundary.
 6. Clearing more bits of a written byte works; setting a bit back to 1 is refused and leaves the byte as it was.
@@ -241,8 +268,9 @@ holds up interrupts (readable over SWD).
 1. Run the self-test, once a recovery path exists.
 2. Run the USB test; then a HID keyboard on the same driver.
 3. Run the flash test.
-4. Keyboard matrix: GPIO scanning first, the hardware keyscan block later.
-5. QMK platform files: MCU entry, board definition, bootloader jump (`ing916JumpToBootloader()`).
+4. QMK on the GMK68 (keyboard matrix by GPIO scanning, USB HID, VIA, EEPROM): written, see [QMK](#qmk). The hardware
+   keyscan block could replace GPIO scanning later.
+5. Lighting: the RGB chain on GPIO28 (SPI data) with power on GPIO18/27.
 6. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
 7. Power management: tickless idle with the platform's sleep hooks.

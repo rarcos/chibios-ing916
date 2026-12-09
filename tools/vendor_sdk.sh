@@ -1,0 +1,84 @@
+#!/bin/sh
+# Copyright (C) 2026 Ricardo Arcos
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copy the parts of the INGCHIPS SDK this port builds with into
+# os/common/ext/INGCHIPS, from a checkout at the pinned commit.
+#
+#   tools/vendor_sdk.sh [SDK_CHECKOUT]     (default: ext/ING918XX_SDK_SOURCE)
+#
+# The SDK is Apache-2.0. Only these files are needed: register definitions,
+# the FWlib drivers the HAL calls, the flash routines, the gen_os interface,
+# and the API list of the platform bundle the keyboard runs (noos_mini
+# v2.3.39, ING9168xx). Keeping the copy in the repository makes the port
+# self-contained, which is what lets QMK use it as a single submodule.
+set -eu
+
+SDK_COMMIT=103baa7dfe24dac1a3b2d8c4baad3f0e4b2fed89
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+sdk=${1:-$here/ext/ING918XX_SDK_SOURCE}
+dst=$here/os/common/ext/INGCHIPS
+
+got=$(git -C "$sdk" rev-parse HEAD)
+if [ "$got" != "$SDK_COMMIT" ]; then
+    echo "$sdk is at $got, expected $SDK_COMMIT" >&2
+    exit 1
+fi
+
+files="
+LICENSE
+bundles/noos_mini/ING9168xx/apis.json
+bundles/noos_mini/ING9168xx/meta.json
+bundles/noos_mini/inc/ll_api.h
+bundles/noos_mini/inc/platform_api.h
+src/BSP/eflash.c
+src/BSP/eflash.h
+src/FWlib/peripheral_adc.h
+src/FWlib/peripheral_comparator.h
+src/FWlib/peripheral_dma.h
+src/FWlib/peripheral_efuse.h
+src/FWlib/peripheral_gpio.c
+src/FWlib/peripheral_gpio.h
+src/FWlib/peripheral_i2c.h
+src/FWlib/peripheral_i2s.h
+src/FWlib/peripheral_ir.h
+src/FWlib/peripheral_pdm.h
+src/FWlib/peripheral_pinctrl.c
+src/FWlib/peripheral_pinctrl.h
+src/FWlib/peripheral_pte.h
+src/FWlib/peripheral_pwm.h
+src/FWlib/peripheral_qdec.h
+src/FWlib/peripheral_rtc.h
+src/FWlib/peripheral_ssp.h
+src/FWlib/peripheral_sysctrl.c
+src/FWlib/peripheral_sysctrl.h
+src/FWlib/peripheral_timer.h
+src/FWlib/peripheral_uart.h
+src/FWlib/peripheral_usb.h
+src/StartUP/__ingsoc.h
+src/StartUP/ing916/ingsoc.h
+src/Tools/port_gen_os.h
+src/Tools/port_gen_os_driver.h
+src/Tools/rom_tools.h
+"
+
+rm -rf "$dst"
+for f in $files; do
+    mkdir -p "$dst/$(dirname "$f")"
+    cp "$sdk/$f" "$dst/$f"
+done
+
+cat > "$dst/README.md" <<EOF
+# INGCHIPS SDK subset
+
+Files copied unmodified from the INGCHIPS SDK,
+https://github.com/ingchips/ING918XX_SDK_SOURCE, commit \`$SDK_COMMIT\`,
+by \`tools/vendor_sdk.sh\`. They are licensed under the Apache License 2.0
+(\`LICENSE\` in this directory).
+
+The commit is pinned because \`bundles/noos_mini/ING9168xx/apis.json\` must
+describe the platform binary that is on the keyboard (noos_mini v2.3.39).
+Don't edit these files: change the script and run it again.
+EOF
+echo "copied $(echo $files | wc -w) files to $dst"

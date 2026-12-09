@@ -5,35 +5,50 @@
 # Needs:
 #   CHIBIOS          ChibiOS tree
 #   ING916_PORT      root of this port
-#   INGCHIPS_SDK     ING918XX_SDK_SOURCE checkout (pinned, see tools/fetch_deps.sh)
+#   INGCHIPS_SDK     INGCHIPS SDK files (default: the copy in os/common/ext)
 #
 # The port uses the SDK's register definitions (ingsoc.h) and a few of its
 # FWlib drivers (Apache-2.0) for clock gating and pin control, and its flash
-# routines (BSP/eflash.c, which call the chip's mask ROM).
+# routines (BSP/eflash.c, which call the chip's mask ROM). Those SDK sources
+# are compiled through the ing916_sdk_*.c wrappers.
+#
+# ing916_gen_os.c is part of the platform: it is the gen_os_driver_t the
+# INGCHIPS platform binary needs to start the app (it needs ChibiOS/RT).
+# ing916_rescue.c is optional (see ing916_rescue.h); unused, it is dropped
+# by the linker.
+#
+# The app links against the platform binary's API, so the build must also
+# generate a linker script from $(ING916_BUNDLE)/apis.json with
+# tools/apis2ld.py, named platform_syms.ld and found through -L.
 
-ING916_HAL := $(ING916_PORT)/os/hal/ports/INGCHIPS/ING916
+INGCHIPS_SDK  ?= $(ING916_PORT)/os/common/ext/INGCHIPS
+ING916_BUNDLE ?= $(INGCHIPS_SDK)/bundles/noos_mini/ING9168xx
+ING916_HAL    := $(ING916_PORT)/os/hal/ports/INGCHIPS/ING916
 
-PLATFORMSRC_ING916 := $(ING916_HAL)/hal_lld.c \
-                      $(ING916_HAL)/ing916_irq.c \
-                      $(ING916_HAL)/hal_st_lld.c \
-                      $(ING916_HAL)/hal_pal_lld.c \
-                      $(ING916_HAL)/hal_usb_lld.c \
-                      $(ING916_HAL)/hal_efl_lld.c \
-                      $(INGCHIPS_SDK)/src/FWlib/peripheral_sysctrl.c \
-                      $(INGCHIPS_SDK)/src/FWlib/peripheral_pinctrl.c \
-                      $(INGCHIPS_SDK)/src/FWlib/peripheral_gpio.c \
-                      $(INGCHIPS_SDK)/src/BSP/eflash.c
+PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
+               $(ING916_HAL)/ing916_irq.c \
+               $(ING916_HAL)/hal_st_lld.c \
+               $(ING916_HAL)/hal_pal_lld.c \
+               $(ING916_HAL)/hal_usb_lld.c \
+               $(ING916_HAL)/hal_efl_lld.c \
+               $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
+               $(ING916_PORT)/os/various/ingchips/ing916_rescue.c \
+               $(ING916_HAL)/ing916_sdk_sysctrl.c \
+               $(ING916_HAL)/ing916_sdk_pinctrl.c \
+               $(ING916_HAL)/ing916_sdk_gpio.c \
+               $(ING916_HAL)/ing916_sdk_eflash.c
 
-PLATFORMINC_ING916 := $(CHIBIOS)/os/hal/ports/common/ARMCMx \
-                      $(ING916_HAL) \
-                      $(INGCHIPS_SDK)/src/FWlib \
-                      $(INGCHIPS_SDK)/src/BSP \
-                      $(INGCHIPS_SDK)/src/Tools \
-                      $(INGCHIPS_SDK)/bundles/noos_mini/inc
+PLATFORMINC := $(CHIBIOS)/os/hal/ports/common/ARMCMx \
+               $(ING916_HAL) \
+               $(ING916_PORT)/os/various/ingchips \
+               $(INGCHIPS_SDK)/src/FWlib \
+               $(INGCHIPS_SDK)/src/BSP \
+               $(INGCHIPS_SDK)/src/Tools \
+               $(INGCHIPS_SDK)/bundles/noos_mini/inc
 
 # The platform API headers check for these.
 PLATFORMDEFS_ING916 := -DUSE_STDPERIPH_DRIVER
 
 # Shared variables
-ALLCSRC += $(PLATFORMSRC_ING916)
-ALLINC  += $(PLATFORMINC_ING916)
+ALLCSRC += $(PLATFORMSRC)
+ALLINC  += $(PLATFORMINC)

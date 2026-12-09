@@ -38,6 +38,12 @@
 #define ING916_GPIO1_FIRST_PAD              21U
 #define ING916_GPIO_PADS_PER_PORT           21U
 
+/* Highest AHB (core) clock: PLL 336 MHz / 3, the fastest configuration the
+   SDK documents (peripheral_sysctrl.h). The platform may run slower; use
+   ing916GetHClk() for the actual value. This is for compile-time bounds,
+   such as busy-wait loops that must not be too short.*/
+#define ING916_HCLK_MAX                     112000000U
+
 /* SysTick external reference clock (the 32 kHz real time clock).*/
 #define ING916_SYSTICK_REF_HZ               32768U
 
