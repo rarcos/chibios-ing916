@@ -53,6 +53,8 @@
 /* Driver exported functions.                                                */
 /*===========================================================================*/
 
+static void pins_save(void);
+
 /**
  * @brief   Low level HAL driver initialization.
  *
@@ -64,6 +66,7 @@ void hal_lld_init(void) {
   SYSCTRL_ClearClkGateMulti((1U << SYSCTRL_ITEM_APB_GPIO0) |
                             (1U << SYSCTRL_ITEM_APB_GPIO1) |
                             (1U << SYSCTRL_ITEM_APB_PinCtrl));
+  pins_save();
 
   ing916IrqInit();
 }
@@ -78,6 +81,54 @@ uint32_t ing916GetHClk(void) {
   return SYSCTRL_GetHClk();
 }
 
+/* Pin configuration as the platform left it, before the board or the
+   application changed anything: restored before jumping to the vendor
+   bootloader, which expects the pins as they come out of the platform.
+   The SPI flash and bonding registers are not touched.*/
+static struct {
+  uint32_t out[7], in[11], pe[2], ps[2], is[2], dr[3];
+  uint32_t dout[2], dir[2], ioie[2], pull_en[2], pull_type[2];
+} pins_at_start;
+
+static GIO_TypeDef *const gio[2] = {APB_GPIO0, APB_GPIO1};
+
+static void pins_save(void) {
+  unsigned i;
+
+  for (i = 0U; i < 7U; i++)  pins_at_start.out[i] = APB_PINCTRL->OUT_CTRL[i];
+  for (i = 0U; i < 11U; i++) pins_at_start.in[i]  = APB_PINCTRL->IN_CTRL[i];
+  for (i = 0U; i < 2U; i++) {
+    pins_at_start.pe[i]        = APB_PINCTRL->PE_CTRL[i];
+    pins_at_start.ps[i]        = APB_PINCTRL->PS_CTRL[i];
+    pins_at_start.is[i]        = APB_PINCTRL->IS_CTRL[i];
+    pins_at_start.dout[i]      = gio[i]->DataOut;
+    pins_at_start.dir[i]       = gio[i]->ChDir;
+    pins_at_start.ioie[i]      = gio[i]->IOIE;
+    pins_at_start.pull_en[i]   = gio[i]->PullEn;
+    pins_at_start.pull_type[i] = gio[i]->PullType;
+  }
+  for (i = 0U; i < 3U; i++)  pins_at_start.dr[i]  = APB_PINCTRL->DR_CTRL[i];
+}
+
+static void pins_restore(void) {
+  unsigned i;
+
+  /* Directions first, so that no pin drives while its function changes.*/
+  for (i = 0U; i < 2U; i++) {
+    gio[i]->ChDir     = pins_at_start.dir[i];
+    gio[i]->DataOut   = pins_at_start.dout[i];
+    gio[i]->IOIE      = pins_at_start.ioie[i];
+    gio[i]->PullEn    = pins_at_start.pull_en[i];
+    gio[i]->PullType  = pins_at_start.pull_type[i];
+    APB_PINCTRL->PE_CTRL[i] = pins_at_start.pe[i];
+    APB_PINCTRL->PS_CTRL[i] = pins_at_start.ps[i];
+    APB_PINCTRL->IS_CTRL[i] = pins_at_start.is[i];
+  }
+  for (i = 0U; i < 3U; i++)  APB_PINCTRL->DR_CTRL[i]  = pins_at_start.dr[i];
+  for (i = 0U; i < 11U; i++) APB_PINCTRL->IN_CTRL[i]  = pins_at_start.in[i];
+  for (i = 0U; i < 7U; i++)  APB_PINCTRL->OUT_CTRL[i] = pins_at_start.out[i];
+}
+
 /**
  * @brief   Leaves the application and starts the vendor USB bootloader.
  * @details Same entry as the stock firmware's updater command 0xC0: load MSP
@@ -87,7 +138,14 @@ uint32_t ing916GetHClk(void) {
  *          - the SysTick interrupt (left counting, as the SDK's no-OS
  *            driver does),
  *          - pending SysTick and PendSV requests,
- *          - the interrupts registered through ing916IrqRegister().
+ *          - every NVIC interrupt, enabled and pending: the ones registered
+ *            through ing916IrqRegister() and the platform's own (timers,
+ *            radio), which would otherwise fire into the bootloader's
+ *            default handler. The stock firmware's jump disables IRQs 2-46
+ *            one by one for the same reason; the bootloader enables the
+ *            USB interrupt itself.
+ *          - the pin configuration (mux, SWD input selection, pulls,
+ *            directions), put back as it was when the HAL started.
  *          The core goes back to privileged thread mode on MSP with no FPU
  *          context, and interrupts are unmasked, as the stock firmware does
  *          when it jumps.
@@ -101,6 +159,13 @@ void ing916JumpToBootloader(void) {
   SysTick->CTRL = SysTick_CTRL_ENABLE_Msk;          /* No TICKINT.*/
   SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
   ing916IrqDisableAll();
+  for (unsigned i = 0U; i < (sizeof NVIC->ICER / sizeof NVIC->ICER[0]); i++) {
+    NVIC->ICER[i] = 0xFFFFFFFFU;
+    NVIC->ICPR[i] = 0xFFFFFFFFU;
+  }
+  __DSB();
+  __ISB();
+  pins_restore();
 
   sp    = bl[0];
   entry = bl[1];

@@ -248,21 +248,34 @@ The tests:
 `efl_result` also records the erase time in core cycles and the system ticks counted during it, which shows how far an erase
 holds up interrupts (readable over SWD).
 
+## Leaving for the vendor bootloader (checked on the GMK68)
+
+`ing916JumpToBootloader()` works from a running ChibiOS/QMK: the vendor bootloader starts, sets its own vector table and
+enables the USB interrupt itself. What it needs, all found the hard way on 2026-12-09:
+
+* **Every NVIC interrupt off and cleared**, not only the port's own. The platform keeps IRQ 9 enabled; the bootloader's shared
+  handler only serves IRQ 6 and 31 and returns from anything else, so a live IRQ 9 fires forever and the bootloader never
+  runs. The stock firmware's jump disables IRQs 2-46 for the same reason. The jump now does this, and also restores the pin
+  configuration saved when the HAL started.
+* **A real USB detach.** The core's soft-disconnect bit alone is not seen by the host reliably, and the bootloader writes
+  the same PHY value the app used, so D+ never drops: the host keeps the old device and never enumerates the bootloader.
+  Turn the PHY off (`SYSCTRL_USBPhyConfig(0, 0)`) for about 500 ms before jumping; the bootloader turns it back on. The
+  GMK68's `bootloader_jump()` in QMK does this.
+* **`AON1_BOOT` bit 0** (0x40102014, "configure clocks at boot"): if it is clear, the bootloader sets it
+  (`SYSCTRL_EnableConfigClocksAfterWakeup(1, 70, 3, 2, 0)`) and resets the chip, which boots the app again. The bit
+  survives a reset but not a power cycle, so the first jump after power-up may only restart the app.
+
 ## Assumptions not yet checked on hardware
 
 * The platform ignores word 0 of the app image (or sets MSP from it, which also works).
 * The tick reference is 32768 Hz (self-test 2).
 * GPIO `DoutSet`/`DoutClear` are write-1-to-set/clear registers. The SDK writes them with `|=`, which gives the same result
   only if they are. PAL isn't exercised by the self-test.
-* Jumping to the vendor bootloader from a ChibiOS context works the way the stock firmware's jump does.
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue paths).
 * USB:
   * The core writes a SETUP packet at the start of EP0's DMA buffer, as the SDK assumes, and tolerates EP0 OUT being
     reprogrammed while enabled (the SDK and Linux's dwc2 driver both do this). Three back-to-back SETUPs would be read wrongly.
   * The core's FIFO RAM holds the SDK layout (256 words); a debug build asserts on `GHWCFG3`.
-  * The PHY pull-up from `SYSCTRL_USBPhyConfig()` follows the core's soft-disconnect bit, so the device stays invisible until
-    `usbConnectBus()`.
-  * The vendor bootloader re-initializes the USB block itself after the jump.
   * Suspend: transfers are stopped, but the PHY clock is not gated (the SDK gates it), so suspend current is not minimal.
 * Flash:
   * The ROM sector erase is safe with interrupts enabled, as the stock firmware's use of it implies. How long it holds off
