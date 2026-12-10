@@ -323,9 +323,9 @@ Not checked yet:
 
 1. QMK on the GMK68, wired: **works** (2026-12-09), see [QMK](#qmk). Tested: the matrix, USB HID, NKRO, media keys,
    VIA, EEPROM, the bootloader jump, bootmagic, RGB lighting with its settings kept across a replug, USB suspend,
-   resume and remote wake-up, and the matrix read by the key scanner. Open:
-   * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
-     If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
+   resume and remote wake-up, and the matrix read by the key scanner. The freezes and drops seen on 2026-12-09 stopped
+   once QMK's matrix delay no longer waited on the DWT cycle counter (a debugger's detach stops it); if one comes back,
+   the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
 2. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
 3. Power management: tickless idle with the platform's sleep hooks.
