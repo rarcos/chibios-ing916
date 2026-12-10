@@ -9,7 +9,7 @@
 #
 # The port uses the SDK's register definitions (ingsoc.h) and a few of its
 # FWlib drivers (Apache-2.0) for clock gating, pin control, SPI and DMA (the
-# DMA driver needs the PWM one), and its flash routines (BSP/eflash.c, which
+# DMA driver needs the PWM one), the key scanner, and its flash routines (BSP/eflash.c, which
 # call the chip's mask ROM). Those SDK sources
 # are compiled through the ing916_sdk_*.c wrappers.
 #
@@ -40,6 +40,7 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/ing916_sdk_ssp.c \
                $(ING916_HAL)/ing916_sdk_dma.c \
                $(ING916_HAL)/ing916_sdk_pwm.c \
+               $(ING916_HAL)/ing916_sdk_keyscan.c \
                $(ING916_HAL)/ing916_sdk_eflash.c
 
 PLATFORMINC := $(CHIBIOS)/os/hal/ports/common/ARMCMx \

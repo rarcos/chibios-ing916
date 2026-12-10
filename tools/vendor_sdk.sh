@@ -44,6 +44,8 @@ src/FWlib/peripheral_gpio.h
 src/FWlib/peripheral_i2c.h
 src/FWlib/peripheral_i2s.h
 src/FWlib/peripheral_ir.h
+src/FWlib/peripheral_keyscan.c
+src/FWlib/peripheral_keyscan.h
 src/FWlib/peripheral_pdm.h
 src/FWlib/peripheral_pinctrl.c
 src/FWlib/peripheral_pinctrl.h

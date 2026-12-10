@@ -135,9 +135,10 @@ in platform RAM get a long-branch veneer).
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
-The port uses the SDK's register definitions, six of its FWlib drivers (sysctrl, pinctrl, gpio, and ssp, dma and pwm
-for drivers that use the SPI controller with DMA, such as QMK's WS2812 driver; dma needs pwm), its flash routines
-(`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's HAL. The 37 files it needs are
+The port uses the SDK's register definitions, seven of its FWlib drivers (sysctrl, pinctrl, gpio; ssp, dma and pwm for
+drivers that use the SPI controller with DMA, such as QMK's WS2812 driver, dma needing pwm; keyscan for the key
+scanner), its flash routines (`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's
+HAL. The 39 files it needs are
 copied into `os/common/ext/INGCHIPS`, so the port builds without an SDK checkout. `ing916_otg.h` is derived from ChibiOS's
 OTGv1 register header.
 
@@ -172,8 +173,9 @@ QMK uses this repository as a submodule, `lib/chibios-ing916`, in the `gmk68` br
   `*_update.bin` next to the `.bin`.
 * `platforms/chibios/boards/GENERIC_ING9168XX/`: kernel settings the port needs (1024 Hz periodic tick,
   `CORTEX_SIMPLIFIED_PRIORITY`, heap and dynamic threads for gen_os), the crash rescue, and the wear-leveling size.
-* `keyboards/zuoya/gmk68/`: the keyboard. Matrix 5×17 `ROW2COL`, 65% ANSI layout, VIA, EEPROM in flash,
-  `QK_BOOT`/bootmagic → vendor bootloader, RGB Matrix on the 68 LEDs.
+* `keyboards/zuoya/gmk68/`: the keyboard. Matrix 5×17 `ROW2COL` read by the chip's key scanner (`matrix.c`, through
+  this port's `ing916_sdk_keyscan.c`), 65% ANSI layout, VIA, EEPROM in flash, `QK_BOOT`/bootmagic → vendor bootloader,
+  RGB Matrix on the 68 LEDs.
 * `platforms/chibios/drivers/vendor/INGCHIPS/ING916/ws2812_vendor.c`: a WS2812 driver on the AHB SPI controller with
   DMA (this port's `ing916_sdk_ssp.c`, `_dma.c` and `_pwm.c`), four SPI bits per LED bit, as the stock firmware drives
   the GMK68's LEDs.
@@ -301,11 +303,10 @@ Not checked yet:
 ## Next steps
 
 1. QMK on the GMK68, wired: **works** (2026-12-09), see [QMK](#qmk). Tested: the matrix, USB HID, NKRO, media keys,
-   VIA, EEPROM, the bootloader jump, bootmagic, RGB lighting with its settings kept across a replug, and USB suspend,
-   resume and remote wake-up. Open:
+   VIA, EEPROM, the bootloader jump, bootmagic, RGB lighting with its settings kept across a replug, USB suspend,
+   resume and remote wake-up, and the matrix read by the key scanner. Open:
    * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
      If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
-   * Optional: the hardware key-scan block instead of GPIO scanning.
 2. The self-test, the USB test and the flash test haven't been run on hardware: QMK came first and covers most of what
    they check. They are still the way to check a change to the port, and the flash test measures the erase time.
 3. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
