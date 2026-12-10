@@ -305,6 +305,69 @@ static gen_handle_t gen_task_create(const char *name, void (*entry)(void *),
 }
 
 /*===========================================================================*/
+/* Kernel locks from platform calls.                                         */
+/*===========================================================================*/
+
+/* The platform calls into the kernel from inside its own critical sections
+   (gen_enter_critical(): PRIMASK set), e.g. queue_send_msg from the host
+   task. With CORTEX_SIMPLIFIED_PRIORITY the kernel lock is PRIMASK too, so
+   chSysGetStatusAndLockX() takes no lock there: the state checker halts on
+   the I-class call that follows (SV#10), and a reschedule would switch
+   threads inside the platform's critical section. gen_lock() records the
+   lock for the state checker in that case, and the callers then defer the
+   reschedule to the reschedule interrupt, which runs once the platform
+   unmasks interrupts.*/
+typedef struct {
+  syssts_t          sts;
+  bool              masked;     /* interrupts were already masked */
+  bool              dbg_locked; /* lock recorded for the state checker */
+} gen_lock_t;
+
+static void gen_lock(gen_lock_t *l) {
+
+  l->sts = chSysGetStatusAndLockX();
+  l->masked = port_is_locked(l->sts);
+  l->dbg_locked = false;
+#if CH_DBG_SYSTEM_STATE_CHECK == TRUE
+  if (l->masked && (currcore->dbg.lock_cnt == (cnt_t)0)) {
+    if (port_is_isr_context()) {
+      __dbg_check_lock_from_isr();
+    }
+    else {
+      __dbg_check_lock();
+    }
+    l->dbg_locked = true;
+  }
+#endif
+}
+
+static void gen_unlock(const gen_lock_t *l) {
+
+#if CH_DBG_SYSTEM_STATE_CHECK == TRUE
+  if (l->dbg_locked) {
+    if (port_is_isr_context()) {
+      __dbg_check_unlock_from_isr();
+    }
+    else {
+      __dbg_check_unlock();
+    }
+  }
+#endif
+  chSysRestoreStatusX(l->sts);
+}
+
+/* After an I-class wake-up, inside gen_lock().*/
+static void gen_reschedule(const gen_lock_t *l) {
+
+  if (port_is_isr_context() || l->masked) {
+    ing916RequestReschedule();
+  }
+  else {
+    chSchRescheduleS();
+  }
+}
+
+/*===========================================================================*/
 /* Queues.                                                                   */
 /*===========================================================================*/
 
@@ -336,12 +399,12 @@ static gen_handle_t gen_queue_create(int len, int item_size) {
 /* Never blocks; may be called from interrupts (platform handlers).*/
 static int gen_queue_send_msg(gen_handle_t queue, void *msg) {
   struct gen_queue *q = (struct gen_queue *)queue;
-  syssts_t sts;
+  gen_lock_t l;
   bool foreign;
   int r = -1;
 
   foreign = kernel_running() && ing916ForeignIsrEnter();
-  sts = chSysGetStatusAndLockX();
+  gen_lock(&l);
   if (q->count < q->len) {
     int tail = (q->head + q->count) % q->len;
     memcpy(&q->data[(size_t)tail * (size_t)q->item_size], msg,
@@ -349,16 +412,11 @@ static int gen_queue_send_msg(gen_handle_t queue, void *msg) {
     q->count++;
     if (kernel_running()) {
       chBSemSignalI(&q->data_ready);
-      if (port_is_isr_context()) {
-        ing916RequestReschedule();
-      }
-      else {
-        chSchRescheduleS();
-      }
+      gen_reschedule(&l);
     }
     r = 0;
   }
-  chSysRestoreStatusX(sts);
+  gen_unlock(&l);
   ing916ForeignIsrLeave(foreign);
   return r;
 }
@@ -407,22 +465,17 @@ static int gen_event_wait(gen_handle_t event) {
 }
 
 static void gen_event_set(gen_handle_t event) {
-  syssts_t sts;
+  gen_lock_t l;
   bool foreign;
 
   if (!kernel_running()) {
     return;
   }
   foreign = ing916ForeignIsrEnter();
-  sts = chSysGetStatusAndLockX();
+  gen_lock(&l);
   chBSemSignalI((binary_semaphore_t *)event);
-  if (port_is_isr_context()) {
-    ing916RequestReschedule();
-  }
-  else {
-    chSchRescheduleS();
-  }
-  chSysRestoreStatusX(sts);
+  gen_reschedule(&l);
+  gen_unlock(&l);
   ing916ForeignIsrLeave(foreign);
 }
 
