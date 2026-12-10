@@ -283,6 +283,8 @@ Checked by running QMK on the GMK68 (2026-12-09):
 * USB: the core writes a SETUP packet at the start of EP0's DMA buffer and tolerates EP0 OUT being reprogrammed while
   enabled; it enumerates, and VIA's control transfers work. The FIFO RAM holds the SDK layout: the `swddebug` build,
   which asserts on `GHWCFG3`, runs.
+* USB suspend, resume and remote wake-up: the GMK68's LEDs go off while the host sleeps and come back when it wakes,
+  and a key press wakes the host.
 * Flash: the ROM sector erase is safe with interrupts enabled; QMK's wear-leveling writes (VIA remaps, lighting
   settings) go through while the keyboard keeps typing, and the settings survive a power cycle.
 
@@ -292,17 +294,18 @@ Not checked yet:
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
   paths).
 * USB: three back-to-back SETUPs would be read wrongly. Suspend stops transfers but doesn't gate the PHY clock (the SDK
-  gates it), so suspend current is not minimal. Suspend, resume and remote wake-up haven't been tried.
+  gates it), so suspend current is not minimal.
 * Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it. Whether
   sector 0x02077000 can be used: the bootloader may need it, so the driver leaves it out.
 
 ## Next steps
 
 1. QMK on the GMK68, wired: **works** (2026-12-09), see [QMK](#qmk). Tested: the matrix, USB HID, NKRO, media keys,
-   VIA, EEPROM, the bootloader jump, bootmagic, and RGB lighting with its settings kept across a replug. Open:
+   VIA, EEPROM, the bootloader jump, bootmagic, RGB lighting with its settings kept across a replug, and USB suspend,
+   resume and remote wake-up. Open:
    * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
      If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
-   * Suspend, resume and remote wake-up are untested, and the PHY clock isn't gated in suspend.
+   * The PHY clock isn't gated in suspend, so suspend current is not minimal.
    * Optional: the hardware key-scan block instead of GPIO scanning.
 2. The self-test, the USB test and the flash test haven't been run on hardware: QMK came first and covers most of what
    they check. They are still the way to check a change to the port, and the flash test measures the erase time.
