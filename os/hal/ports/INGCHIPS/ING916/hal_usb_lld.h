@@ -434,6 +434,25 @@ struct USBDriver {
 /* External declarations.                                                    */
 /*===========================================================================*/
 
+#if (defined(ING916_USB_TRACE) && (ING916_USB_TRACE == TRUE)) || defined(__DOXYGEN__)
+/**
+ * @brief   One USB debug trace entry (ING916_USB_TRACE builds).
+ */
+typedef struct {
+  uint32_t  cycles;         /**< DWT cycle counter.*/
+  uint16_t  ms;             /**< System time, low 16 bits.*/
+  uint8_t   ev;             /**< 'R' reset (PCGCCTL, DSTS), 'E' enum done,
+                                 'U' suspend, 'W' wake-up, 'F' SOF resume, 'S' SETUP, 'I' IN
+                                 start, 'O'/'o' EP0 OUT done (busy/not),
+                                 'T'/'t' IN/OUT stall (ep, caller).*/
+  uint8_t   len;
+  uint8_t   data[8];
+} ing916_usb_trace_t;
+
+extern ing916_usb_trace_t ing916_usb_trace[];
+extern volatile uint32_t ing916_usb_trace_count;
+#endif
+
 #if (ING916_USB_USE_USB1 == TRUE) && !defined(__DOXYGEN__)
 extern USBDriver USBD1;
 #endif

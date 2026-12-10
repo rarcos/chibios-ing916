@@ -106,13 +106,14 @@ int main(void) {
   sduObjectInit(&SDU1);
   sduStart(&SDU1, &serusbcfg);
 
-  /* The host sees no device until usbConnectBus().*/
+  /* The host sees no device until usbConnectBus(). Connected right after
+     usbStart(), as QMK does: with the core started and held disconnected
+     for 1.5 s first, the host's first enumeration attempts were stalled
+     (no SETUP reached the driver) and only a later bus reset worked.*/
   if (usbStart(serusbcfg.usbp, &usbcfg) != HAL_RET_SUCCESS) {
     chThdSleepMilliseconds(START_FAIL_DELAY_MS);
     ing916JumpToBootloader();
   }
-  usbDisconnectBus(serusbcfg.usbp);
-  chThdSleepMilliseconds(1500);
   usbConnectBus(serusbcfg.usbp);
 
   /* Waits for the host to configure the device.*/

@@ -5,8 +5,8 @@ support: QMK runs on ARM chips through ChibiOS.
 
 **Status: QMK runs on it on a GMK68 (2026-12-09)**: the keyboard boots, enumerates as a QMK keyboard over the port's USB
 driver and types ([QMK](#qmk) below). The kernel, the system tick, GPIO (PAL), interrupt routing and the USB device driver
-are therefore exercised by QMK; the flash (EFL) driver, the self-test and the USB test images have not been run on their own
-yet.
+are therefore exercised by QMK. The self-test, the USB test and the flash test also pass on the GMK68 (see
+[Assumptions](#assumptions)).
 
 The first boot failed on a platform assertion: the vendor platform allocates 2496 bytes before the kernel starts (most of it
 a 64 x 32 byte message queue) and the early arena was 2048 bytes. `ING916_GEN_OS_EARLY_ARENA_SIZE` is now 4096.
@@ -233,6 +233,12 @@ interrupt IN endpoint. Like the self-test, it ends in the vendor bootloader, and
 Before jumping, it detaches from the bus with the PHY off for 500 ms (a soft disconnect alone left the host holding the
 old device, see below), then leaves the USB block running with its interrupt masked, the way the stock firmware leaves it.
 
+To see what the driver does during enumeration, build with `ING916_USB_TRACE` (the demo: `make
+'UDEFS=$(PLATFORMDEFS_ING916) -DING916_USB_TRACE=TRUE'`; QMK: `EXTRAFLAGS="-DING916_USB_TRACE=TRUE"`). The driver then
+records its first 128 events in `ing916_usb_trace`: bus resets, enumeration done, suspend and wake-up, SETUP packets, IN
+starts, EP0 OUT completions and stalls with the function that called them. gmk68flash's `swd_usbtrace.py` reads and
+decodes it over SWD. Normal builds leave it out.
+
 ## The flash test
 
 `demos/ING916-efl` erases and programs **only the last sector of the settings area** (0x02076000). The stock P75 firmware
@@ -302,9 +308,13 @@ Not checked yet:
 
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
   paths).
-* USB: three back-to-back SETUPs would be read wrongly. The host's first device descriptor reads after a connect are
-  answered with STALL (error -32) and enumeration succeeds on a retry: 20 errors in 23 QMK enumerations and 6 in 2 of
-  the USB test's on 2026-12-09, none for the vendor bootloader on the same port.
+* USB: three back-to-back SETUPs would be read wrongly.
+* USB: connect right after `usbStart()`. With the core started and held soft-disconnected for 1.5 s before
+  `usbConnectBus()` (the USB test did this), the host's first enumeration attempts fail: Linux logs "device descriptor
+  read/64, error -32" four times, and only a later bus reset works. The driver's trace shows the resets and enumeration
+  done, but no SETUP at all, so the core answers by itself. Connecting at once, or waiting before `usbStart()` instead,
+  enumerates cleanly; QMK connects at once and had no errors in about 25 enumerations. The cause inside the core isn't
+  known; it may be related to the soft-disconnect bit not being seen reliably (see the bootloader jump below).
 * Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it in
   `efl_result`, which hasn't been read yet. Whether
   sector 0x02077000 can be used: the bootloader may need it, so the driver leaves it out.
@@ -316,10 +326,9 @@ Not checked yet:
    resume and remote wake-up, and the matrix read by the key scanner. Open:
    * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
      If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
-2. USB enumeration: find why the first device descriptor reads are stalled (see the assumptions above).
-3. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
+2. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
-4. Power management: tickless idle with the platform's sleep hooks.
+3. Power management: tickless idle with the platform's sleep hooks.
 
 ## License
 

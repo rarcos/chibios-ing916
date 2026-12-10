@@ -56,6 +56,41 @@
 #include "peripheral_sysctrl.h"
 #include "peripheral_pinctrl.h"
 
+/* Debug trace of the first USB events after start (ING916_USB_TRACE):
+   resets, enumeration done, SETUP packets, IN starts, EP0 OUT completions
+   and stalls with their caller. Kept out of normal builds.*/
+#if defined(ING916_USB_TRACE) && (ING916_USB_TRACE == TRUE)
+#define USB_TRACE_SIZE              128U
+ing916_usb_trace_t ing916_usb_trace[USB_TRACE_SIZE];
+volatile uint32_t ing916_usb_trace_count;
+
+static void usb_trace(uint8_t ev, const void *data, uint8_t len) {
+  uint32_t n = ing916_usb_trace_count;
+
+  if (n >= USB_TRACE_SIZE) {
+    return;
+  }
+  ing916_usb_trace[n].cycles = DWT->CYCCNT;
+  ing916_usb_trace[n].ms     = (uint16_t)osalOsGetSystemTimeX();
+  ing916_usb_trace[n].ev     = ev;
+  ing916_usb_trace[n].len    = len;
+  memset(ing916_usb_trace[n].data, 0, sizeof(ing916_usb_trace[n].data));
+  memcpy(ing916_usb_trace[n].data, data, len > 8U ? 8U : len);
+  ing916_usb_trace_count = n + 1U;
+}
+
+static void usb_trace_u32(uint8_t ev, uint32_t a, uint32_t b) {
+  uint32_t v[2] = {a, b};
+
+  usb_trace(ev, v, 8U);
+}
+#define USB_TRACE(ev, data, len)    usb_trace((ev), (data), (len))
+#define USB_TRACE_U32(ev, a, b)     usb_trace_u32((ev), (a), (b))
+#else
+#define USB_TRACE(ev, data, len)
+#define USB_TRACE_U32(ev, a, b)
+#endif
+
 /*===========================================================================*/
 /* Driver local definitions.                                                 */
 /*===========================================================================*/
@@ -372,6 +407,7 @@ static void otg_ep0out_handler(USBDriver *usbp, uint32_t epint) {
        it.*/
     usbp->ep0_out_busy = false;
     memcpy(usbp->setup_pkt, usbp->outbuf[0], 8U);
+    USB_TRACE('S', usbp->setup_pkt, 8U);
 
     /* EP0 OUT is re-armed from the start of the buffer before the request
        is decoded, so that data or a new SETUP can arrive, and the data
@@ -385,6 +421,8 @@ static void otg_ep0out_handler(USBDriver *usbp, uint32_t epint) {
     USBOutEndpointState *osp = usbp->epc[0]->out_state;
     size_t received, n;
 
+    USB_TRACE_U32(usbp->ep0_out_busy ? 'O' : 'o',
+                  otgp->oe[0].DOEPTSIZ, otgp->oe[0].DOEPCTL);
     if (!usbp->ep0_out_busy) {
       /* Nothing requested: data while NAKed cannot happen, so this is the
          end of a SETUP-only DMA transfer. Just re-arm.*/
@@ -478,6 +516,7 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
   /* Reset. Unlike the OTGv1 driver this does not return: an enumeration
      done reported in the same interrupt must not be lost, it arms EP0.*/
   if ((sts & GINTSTS_USBRST) != 0U) {
+    USB_TRACE_U32('R', otgp->PCGCCTL, otgp->DSTS);
     /* A reset can end a suspend too: the PHY clock must run again.*/
     otgp->PCGCCTL &= ~(PCGCCTL_STPPCLK | PCGCCTL_GATEHCLK);
     _usb_reset(usbp);
@@ -486,6 +525,7 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
   /* Enumeration done: EP0 is set to 64 bytes and starts waiting for SETUP
      packets, as in the SDK driver.*/
   if ((sts & GINTSTS_ENUMDNE) != 0U) {
+    USB_TRACE_U32('E', sts, otgp->DSTS);
     otgp->ie[0].DIEPCTL = (otgp->ie[0].DIEPCTL & ~DIEPCTL_MPSIZ_MASK) |
                           DIEPCTL_MPSIZ(EP0_MPSIZ_64);
     otg_ep0_out_arm(usbp, false);
@@ -493,6 +533,7 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
 
   /* Wake-up.*/
   if ((sts & GINTSTS_WKUPINT) != 0U) {
+    USB_TRACE_U32('W', otgp->PCGCCTL, otgp->DSTS);
     otgp->PCGCCTL &= ~(PCGCCTL_STPPCLK | PCGCCTL_GATEHCLK);
     otgp->DCTL &= ~DCTL_RWUSIG;
     _usb_wakeup(usbp);
@@ -504,6 +545,7 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
      sees the bus resuming or being reset; the wake-up, SOF and reset paths
      and usb_lld_wakeup_host() start the clock again.*/
   if ((sts & GINTSTS_USBSUSP) != 0U) {
+    USB_TRACE_U32('U', sts, otgp->DSTS);
     otg_stop_all(usbp);
     _usb_suspend(usbp);
     /* Not if the bus already resumed (both flagged in this interrupt).*/
@@ -523,6 +565,7 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
       otgp->GINTMSK &= ~GINTMSK_SOFM;
     }
     if (usbp->state == USB_SUSPENDED) {
+      USB_TRACE_U32('F', otgp->PCGCCTL, otgp->DSTS);
       otgp->PCGCCTL &= ~(PCGCCTL_STPPCLK | PCGCCTL_GATEHCLK);
       _usb_wakeup(usbp);
     }
@@ -952,6 +995,7 @@ void usb_lld_start_out(USBDriver *usbp, usbep_t ep) {
  */
 void usb_lld_start_in(USBDriver *usbp, usbep_t ep) {
 
+  USB_TRACE_U32('I', ep, usbp->epc[ep]->in_state->txsize);
   otg_in_send_next(usbp, ep);
 }
 
@@ -967,6 +1011,7 @@ void usb_lld_start_in(USBDriver *usbp, usbep_t ep) {
  */
 void usb_lld_stall_out(USBDriver *usbp, usbep_t ep) {
 
+  USB_TRACE_U32('t', ep, (uint32_t)__builtin_return_address(0));
   usbp->otg->oe[ep].DOEPCTL |= DOEPCTL_STALL;
   if (ep == 0U) {
     usbp->ep0_out_busy = false;
@@ -984,6 +1029,7 @@ void usb_lld_stall_out(USBDriver *usbp, usbep_t ep) {
  */
 void usb_lld_stall_in(USBDriver *usbp, usbep_t ep) {
 
+  USB_TRACE_U32('T', ep, (uint32_t)__builtin_return_address(0));
   usbp->otg->ie[ep].DIEPCTL |= DIEPCTL_STALL;
 }
 
