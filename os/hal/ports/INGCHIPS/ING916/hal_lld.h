@@ -41,6 +41,19 @@
 /* Driver pre-compile time settings.                                         */
 /*===========================================================================*/
 
+/**
+ * @brief   Tunes the internal real-time RC clock at start-up.
+ * @details The SysTick counts the real-time clock (ING916_SYSTICK_REF_HZ,
+ *          32768 Hz), which the platform takes by default from an internal
+ *          RC oscillator. Untuned, the GMK68's ran about 10.6% fast, and the
+ *          system time with it. hal_lld_init() tunes it to 32768 Hz with the
+ *          platform's platform_rt_rc_auto_tune() (about 250 ms). Set it to
+ *          FALSE on a board whose real-time clock is a 32768 Hz crystal.
+ */
+#if !defined(ING916_TUNE_RT_RC) || defined(__DOXYGEN__)
+#define ING916_TUNE_RT_RC                   TRUE
+#endif
+
 /*===========================================================================*/
 /* Derived constants and error checks.                                       */
 /*===========================================================================*/

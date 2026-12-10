@@ -28,6 +28,7 @@
 
 #include "hal.h"
 #include "peripheral_sysctrl.h"
+#include "platform_api.h"
 
 /*===========================================================================*/
 /* Driver local definitions.                                                 */
@@ -69,6 +70,11 @@ void hal_lld_init(void) {
   pins_save();
 
   ing916IrqInit();
+
+#if ING916_TUNE_RT_RC == TRUE
+  /* Before the SysTick starts: it counts this clock.*/
+  (void)platform_rt_rc_auto_tune();
+#endif
 }
 
 /**

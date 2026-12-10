@@ -55,7 +55,10 @@ This needs two kernel settings, which the port checks:
 * `CORTEX_SIMPLIFIED_PRIORITY TRUE`: the kernel lock is PRIMASK and ISR exits switch through PendSV. The platform's
   interrupts can't be kept above a BASEPRI threshold, since they call into the OS.
 * `CH_CFG_ST_TIMEDELTA 0` (periodic tick) with a tick rate that divides 32768, e.g. 1024 Hz. SysTick runs from the 32 kHz real
-  time clock, as in the SDK's own RTOS ports.
+  time clock, as in the SDK's own RTOS ports. The platform takes that clock from an internal RC oscillator by default;
+  on the GMK68 it ran 10.6% fast untuned (self-test 2 failed, QMK's timer counted 33.2 s in 30 s). `hal_lld_init()`
+  tunes it with `platform_rt_rc_auto_tune()` (about 250 ms at start-up), after which QMK's timer is within 0.2% of the
+  host's clock. `ING916_TUNE_RT_RC = FALSE` skips it, for a board with a 32768 Hz crystal.
 
 ### USB
 
@@ -227,8 +230,8 @@ interrupt IN endpoint. Like the self-test, it ends in the vendor bootloader, and
 | Bootloader at once | A fault, assertion or ChibiOS halt |
 | Nothing at all | A hang; recovery needs SWD or the ROM loader |
 
-Before jumping, it detaches from the bus for 100 ms, then leaves the USB block running with its interrupt masked, the way the
-stock firmware leaves it.
+Before jumping, it detaches from the bus with the PHY off for 500 ms (a soft disconnect alone left the host holding the
+old device, see below), then leaves the USB block running with its interrupt masked, the way the stock firmware leaves it.
 
 ## The flash test
 
@@ -291,13 +294,19 @@ Checked by running QMK on the GMK68 (2026-12-09):
 * Flash: the ROM sector erase is safe with interrupts enabled; QMK's wear-leveling writes (VIA remaps, lighting
   settings) go through while the keyboard keeps typing, and the settings survive a power cycle.
 
+Checked with the tests on the GMK68 (2026-12-09): the self-test passes (all 7, with the RC tuning: 500 ms of system time
+is 100.08% of the expected core cycles; ISR latency 2402 cycles), the USB test echoes 12, 95 and 1000 bytes and leaves
+for the bootloader on "boot", and the flash test passes.
+
 Not checked yet:
 
-* The tick reference is 32768 Hz (self-test 2). QMK's timing looks right, but it hasn't been measured.
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
   paths).
-* USB: three back-to-back SETUPs would be read wrongly.
-* Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it. Whether
+* USB: three back-to-back SETUPs would be read wrongly. The host's first device descriptor reads after a connect are
+  answered with STALL (error -32) and enumeration succeeds on a retry: 20 errors in 23 QMK enumerations and 6 in 2 of
+  the USB test's on 2026-12-09, none for the vendor bootloader on the same port.
+* Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it in
+  `efl_result`, which hasn't been read yet. Whether
   sector 0x02077000 can be used: the bootloader may need it, so the driver leaves it out.
 
 ## Next steps
@@ -307,8 +316,7 @@ Not checked yet:
    resume and remote wake-up, and the matrix read by the key scanner. Open:
    * Occasional drops: one freeze and three drops of about 1 s, cause unknown (the keyboard's USB port is also loose).
      If it comes back, the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
-2. The self-test, the USB test and the flash test haven't been run on hardware: QMK came first and covers most of what
-   they check. They are still the way to check a change to the port, and the flash test measures the erase time.
+2. USB enumeration: find why the first device descriptor reads are stalled (see the assumptions above).
 3. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
    from the radio interrupt.
 4. Power management: tickless idle with the platform's sleep hooks.

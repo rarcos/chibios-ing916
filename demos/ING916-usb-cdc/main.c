@@ -43,6 +43,7 @@
 #include "ing916_gen_os.h"
 #include "ing916_rescue.h"
 #include "usbcfg.h"
+#include "peripheral_sysctrl.h"
 
 #define START_FAIL_DELAY_MS         1500U
 #define CONFIGURE_TIMEOUT_MS        20000U
@@ -57,13 +58,17 @@ void ing916_app_init(void) {
 /*
  * Leaves for the bootloader: the host sees the device detach, then the USB
  * block is left running with its interrupt masked, as the stock firmware
- * leaves it when it jumps.
+ * leaves it when it jumps. The soft disconnect alone isn't seen by the host
+ * reliably and the bootloader writes the same PHY value, so D+ would never
+ * drop: the PHY is turned off for 500 ms, as QMK's GMK68 bootloader_jump()
+ * does (see "Leaving for the vendor bootloader" in the README).
  */
 static void leave(void) {
 
   usbDisconnectBus(&USBD1);
-  chThdSleepMilliseconds(100);
   USBD1.otg->GAHBCFG &= ~GAHBCFG_GINTMSK;
+  SYSCTRL_USBPhyConfig(0, 0);
+  chThdSleepMilliseconds(500);
   usbConnectBus(&USBD1);
   ing916JumpToBootloader();
 }
