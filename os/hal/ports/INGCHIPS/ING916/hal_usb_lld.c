@@ -478,6 +478,8 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
   /* Reset. Unlike the OTGv1 driver this does not return: an enumeration
      done reported in the same interrupt must not be lost, it arms EP0.*/
   if ((sts & GINTSTS_USBRST) != 0U) {
+    /* A reset can end a suspend too: the PHY clock must run again.*/
+    otgp->PCGCCTL &= ~(PCGCCTL_STPPCLK | PCGCCTL_GATEHCLK);
     _usb_reset(usbp);
   }
 
@@ -497,10 +499,20 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
   }
 
   /* Suspend: transfers in progress are stopped, the upper layer tells the
-     waiting threads.*/
+     waiting threads, and the PHY clock is stopped to save power, as the SDK
+     driver does (it waits 20 cycles after, "required by HW"). The core still
+     sees the bus resuming or being reset; the wake-up, SOF and reset paths
+     and usb_lld_wakeup_host() start the clock again.*/
   if ((sts & GINTSTS_USBSUSP) != 0U) {
     otg_stop_all(usbp);
     _usb_suspend(usbp);
+    /* Not if the bus already resumed (both flagged in this interrupt).*/
+    if ((sts & GINTSTS_WKUPINT) == 0U) {
+      otgp->PCGCCTL |= PCGCCTL_STPPCLK;
+      for (unsigned i = 0U; i < 20U; i++) {
+        __NOP();
+      }
+    }
   }
 
   /* Start of frame.*/
