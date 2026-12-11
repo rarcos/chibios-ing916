@@ -87,6 +87,11 @@ static void *host_param;
 static thread_t *host_thread;
 static uint32_t handle_cnt;
 
+/* Counters, and the queue the host thread is waiting on (event_set wakes
+   it, so that the controller runs).*/
+static ing916_ble_host_stats_t host_stats;
+static struct gen_queue *waiting_queue;
+
 /*===========================================================================*/
 /* Calls from interrupt handlers that are not ChibiOS ISRs.                  */
 /*===========================================================================*/
@@ -394,6 +399,7 @@ static gen_handle_t gen_queue_create(int len, int item_size) {
   q->count     = 0;
   q->head      = 0;
   chBSemObjectInit(&q->data_ready, true);
+  host_stats.queues_created++;
   return (gen_handle_t)q;
 }
 
@@ -411,6 +417,10 @@ static int gen_queue_send_msg(gen_handle_t queue, void *msg) {
     memcpy(&q->data[(size_t)tail * (size_t)q->item_size], msg,
            (size_t)q->item_size);
     q->count++;
+    host_stats.queue_sends++;
+    if (port_is_isr_context()) {
+      host_stats.queue_sends_isr++;
+    }
     if (kernel_running()) {
       chBSemSignalI(&q->data_ready);
       gen_reschedule(&l);
@@ -423,9 +433,9 @@ static int gen_queue_send_msg(gen_handle_t queue, void *msg) {
 }
 
 /* Returns 0 with a message, non-zero otherwise. Runs the link layer first,
-   as the noos driver does, then waits at most one tick for a message, so
-   the host thread polls the controller once per tick while idle.
-   TODO: replace the polling with a wake-up from the radio interrupt.*/
+   as the noos driver does, then waits for a message, a platform event or
+   ING916_BLE_HOST_IDLE_TICKS (default 1: the controller is polled every
+   tick while idle).*/
 static int gen_queue_recv_msg(gen_handle_t queue, void *msg) {
   struct gen_queue *q = (struct gen_queue *)queue;
   int r = -1;
@@ -433,8 +443,15 @@ static int gen_queue_recv_msg(gen_handle_t queue, void *msg) {
   platform_controller_run();
 
   chSysLock();
+  host_stats.runs++;
   if (q->count == 0) {
-    (void)chBSemWaitTimeoutS(&q->data_ready, (sysinterval_t)1);
+    host_stats.waits++;
+    waiting_queue = q;
+    if (chBSemWaitTimeoutS(&q->data_ready,
+                           (sysinterval_t)ING916_BLE_HOST_IDLE_TICKS) == MSG_TIMEOUT) {
+      host_stats.wake_timeouts++;
+    }
+    waiting_queue = NULL;
   }
   if (q->count > 0) {
     memcpy(msg, &q->data[(size_t)q->head * (size_t)q->item_size],
@@ -457,6 +474,7 @@ static gen_handle_t gen_event_create(void) {
   if (bs != NULL) {
     chBSemObjectInit(bs, true);
   }
+  host_stats.events_created++;
   return (gen_handle_t)bs;
 }
 
@@ -474,7 +492,16 @@ static void gen_event_set(gen_handle_t event) {
   }
   foreign = ing916ForeignIsrEnter();
   gen_lock(&l);
+  host_stats.event_sets++;
+  if (port_is_isr_context()) {
+    host_stats.event_sets_isr++;
+  }
   chBSemSignalI((binary_semaphore_t *)event);
+  /* With a noos bundle the controller runs in the host thread: an event
+     for it (from the radio, say) must wake that thread.*/
+  if (waiting_queue != NULL) {
+    chBSemSignalI(&waiting_queue->data_ready);
+  }
   gen_reschedule(&l);
   gen_unlock(&l);
   ing916ForeignIsrLeave(foreign);
@@ -546,6 +573,17 @@ static THD_FUNCTION(ble_host_thread, arg) {
   chRegSetThreadName("ble_host");
   platform_init_controller();
   host_entry(host_param);       /* Never returns.*/
+}
+
+/**
+ * @brief   Counters of the BLE host thread's waits, for tuning
+ *          ING916_BLE_HOST_IDLE_TICKS.
+ *
+ * @api
+ */
+const ing916_ble_host_stats_t *ing916BleHostStats(void) {
+
+  return &host_stats;
 }
 
 /**

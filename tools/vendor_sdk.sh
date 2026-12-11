@@ -10,8 +10,8 @@
 # The SDK is Apache-2.0. Only these files are needed: register definitions,
 # the FWlib drivers the HAL calls, the flash routines, the gen_os interface,
 # the API list of the platform bundle the keyboard runs (noos_mini v2.3.39,
-# ING9168xx), and for apps using its BLE host the bundle's headers and the
-# GATT database builder (att_db_util). Keeping the copy in the repository makes the port
+# ING9168xx), for apps using its BLE host the bundle's headers and the
+# GATT database builder (att_db_util), and the ADC driver (battery level). Keeping the copy in the repository makes the port
 # self-contained, which is what lets QMK use it as a single submodule.
 set -eu
 
@@ -49,6 +49,7 @@ bundles/noos_mini/inc/platform_api.h
 bundles/noos_mini/inc/sm.h
 src/BSP/eflash.c
 src/BSP/eflash.h
+src/FWlib/peripheral_adc.c
 src/FWlib/peripheral_adc.h
 src/FWlib/peripheral_comparator.h
 src/FWlib/peripheral_dma.c

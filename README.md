@@ -329,9 +329,14 @@ Not checked yet:
 2. BLE: the platform's host task runs (`ing916BleStart()`, used by the GMK68's 2.4 GHz mode since 2026-12-10). The
    port also carries the platform bundle's BLE host headers and the SDK's GATT database builder (`att_db_util.c`) for
    apps that use the host: the GMK68's Bluetooth LE keyboard in QMK runs on them (pairing, typing and reconnection
-   tested on 2026-12-11). Still to do: replace the host task's
-   1-tick polling with a wake-up from the radio interrupt.
-3. Power management: tickless idle with the platform's sleep hooks.
+   tested on 2026-12-11). The idle host task polls the controller every tick; it now also wakes on each platform
+   `event_set`, and `ING916_BLE_HOST_IDLE_TICKS` sets the idle wait, with counters (`ing916BleHostStats()`) to see
+   whether the platform signals all the controller's work, so that the wait can grow. On the GMK68 it does: with a
+   16-tick wait Bluetooth works as with 1, with 13 times fewer controller runs (2026-12-11); the GMK68 sets 16. The port also
+   vendors the SDK's ADC driver (`peripheral_adc.c`; its factory calibration getters may write the factory data
+   sector, so apps that must not write it wrap them, as the GMK68 does).
+3. Power management: the idle thread already waits with WFI; still to do, the platform's deep sleep (its sleep
+   callbacks, the tick across a sleep, restoring the peripherals on wake-up).
 
 ## License
 
