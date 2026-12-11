@@ -9,8 +9,9 @@
 #
 # The SDK is Apache-2.0. Only these files are needed: register definitions,
 # the FWlib drivers the HAL calls, the flash routines, the gen_os interface,
-# and the API list of the platform bundle the keyboard runs (noos_mini
-# v2.3.39, ING9168xx). Keeping the copy in the repository makes the port
+# the API list of the platform bundle the keyboard runs (noos_mini v2.3.39,
+# ING9168xx), and for apps using its BLE host the bundle's headers and the
+# GATT database builder (att_db_util). Keeping the copy in the repository makes the port
 # self-contained, which is what lets QMK use it as a single submodule.
 set -eu
 
@@ -30,8 +31,22 @@ files="
 LICENSE
 bundles/noos_mini/ING9168xx/apis.json
 bundles/noos_mini/ING9168xx/meta.json
+bundles/noos_mini/inc/att_db.h
+bundles/noos_mini/inc/att_dispatch.h
+bundles/noos_mini/inc/bluetooth.h
+bundles/noos_mini/inc/bt_types.h
+bundles/noos_mini/inc/btstack_defines.h
+bundles/noos_mini/inc/btstack_event.h
+bundles/noos_mini/inc/btstack_linked_list.h
+bundles/noos_mini/inc/btstack_util.h
+bundles/noos_mini/inc/gap.h
+bundles/noos_mini/inc/gatt_client.h
+bundles/noos_mini/inc/kv_storage.h
+bundles/noos_mini/inc/l2cap.h
+bundles/noos_mini/inc/le_device_db.h
 bundles/noos_mini/inc/ll_api.h
 bundles/noos_mini/inc/platform_api.h
+bundles/noos_mini/inc/sm.h
 src/BSP/eflash.c
 src/BSP/eflash.h
 src/FWlib/peripheral_adc.h
@@ -62,7 +77,10 @@ src/FWlib/peripheral_timer.h
 src/FWlib/peripheral_uart.h
 src/FWlib/peripheral_usb.h
 src/StartUP/__ingsoc.h
+src/StartUP/ing916/compiler.h
 src/StartUP/ing916/ingsoc.h
+src/Tools/att_db_util.c
+src/Tools/att_db_util.h
 src/Tools/port_gen_os.h
 src/Tools/port_gen_os_driver.h
 src/Tools/rom_tools.h

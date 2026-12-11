@@ -326,8 +326,11 @@ Not checked yet:
    resume and remote wake-up, and the matrix read by the key scanner. The freezes and drops seen on 2026-12-09 stopped
    once QMK's matrix delay no longer waited on the DWT cycle counter (a debugger's detach stops it); if one comes back,
    the `swddebug` build stops on a crash and records it for `swd_inspect.py`.
-2. BLE: run the platform's host task (`ing916BleStart()`, written, never run), then replace its 1-tick polling with a wake-up
-   from the radio interrupt.
+2. BLE: the platform's host task runs (`ing916BleStart()`, used by the GMK68's 2.4 GHz mode since 2026-12-10). The
+   port also carries the platform bundle's BLE host headers and the SDK's GATT database builder (`att_db_util.c`) for
+   apps that use the host: the GMK68's Bluetooth LE keyboard in QMK runs on them (pairing, typing and reconnection
+   tested on 2026-12-11). Still to do: replace the host task's
+   1-tick polling with a wake-up from the radio interrupt.
 3. Power management: tickless idle with the platform's sleep hooks.
 
 ## License

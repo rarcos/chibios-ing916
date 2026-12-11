@@ -39,8 +39,9 @@
  *  - SysTick and PendSV, which the platform forwards, go to ChibiOS.
  *
  * Status: everything up to main() and the ChibiOS kernel is exercised by
- * the self-test demo. The BLE part (ing916BleStart) is written but has not
- * run yet; see README.md.
+ * the self-test demo. The BLE host thread (ing916BleStart) runs on the
+ * GMK68 with QMK: its Bluetooth LE keyboard, and its 2.4 GHz mode, which
+ * switches the radio through it.
  */
 
 #include <string.h>
@@ -549,7 +550,8 @@ static THD_FUNCTION(ble_host_thread, arg) {
 
 /**
  * @brief   Starts the platform's BLE host task as a ChibiOS thread.
- * @note    Experimental: not run on hardware yet.
+ * @note    Register PLATFORM_CB_EVT_PROFILE_INIT and any kv backend before:
+ *          the host calls them as it starts.
  *
  * @return  false if the platform did not create a host task.
  * @api
