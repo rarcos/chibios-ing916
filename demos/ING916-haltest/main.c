@@ -1119,6 +1119,101 @@ static bool cmd_i2c(void) {
 }
 
 /*===========================================================================*/
+/* efl                                                                       */
+/*===========================================================================*/
+
+/* How long flash operations hold up interrupts, on sector 0 of the settings
+   window (0x02069000): used by neither the stock firmware (its settings
+   start at 0x0206a000) nor QMK (its 16 KB of wear leveling are the window's
+   last four sectors). A 10 kHz timer interrupt notes the longest gap
+   between its calls.*/
+static volatile uint32_t efl_calls, efl_last_us, efl_max_gap_us;
+
+static void efl_gpt_cb(GPTDriver *gptp) {
+  uint32_t now = us_now();
+
+  (void)gptp;
+  if ((efl_calls != 0U) && ((now - efl_last_us) > efl_max_gap_us)) {
+    efl_max_gap_us = now - efl_last_us;
+  }
+  efl_last_us = now;
+  efl_calls++;
+}
+
+typedef enum {EFL_ERASE, EFL_PROGRAM} efl_op_t;
+
+static bool efl_step(BaseFlash *f, efl_op_t op, const char *what,
+                     const uint8_t *data, size_t n) {
+  uint32_t t0, us, calls, wait;
+  systime_t s0, ticks;
+  flash_error_t e;
+
+  chSysLock();
+  efl_calls = 0U;
+  efl_max_gap_us = 0U;
+  chSysUnlock();
+  chThdSleepMilliseconds(2);
+  calls = efl_calls;
+  s0 = chVTGetSystemTimeX();
+  t0 = us_now();
+  if (op == EFL_ERASE) {
+    e = flashStartEraseSector(f, 0U);
+    while (e == FLASH_NO_ERROR) {
+      e = flashQueryErase(f, &wait);
+      if (e != FLASH_BUSY_ERASING) {
+        break;
+      }
+    }
+  }
+  else {
+    e = flashProgram(f, 200U, n, data);
+  }
+  us = us_now() - t0;
+  ticks = chTimeDiffX(s0, chVTGetSystemTimeX());
+  calls = efl_calls - calls;
+  chThdSleepMilliseconds(2);
+  chprintf(out, "%s: %s, %lu us; system ticks %lu (expected %lu); timer interrupts %lu (expected %lu), longest gap %lu us\r\n",
+           what, e == FLASH_NO_ERROR ? "ok" : "error", (unsigned long)us,
+           (unsigned long)ticks,
+           (unsigned long)(((uint64_t)us * CH_CFG_ST_FREQUENCY) / 1000000U),
+           (unsigned long)calls, (unsigned long)(us / 100U),
+           (unsigned long)efl_max_gap_us);
+  return e == FLASH_NO_ERROR;
+}
+
+static bool cmd_efl(void) {
+  static const GPTConfig gcfg = {.frequency = 2000000U, .callback = efl_gpt_cb};
+  static uint8_t data[256];
+  BaseFlash *f = (BaseFlash *)&EFLD1;
+  const flash_descriptor_t *desc;
+  bool ok = true;
+  size_t i;
+
+  eflStart(&EFLD1, NULL);
+  desc = flashGetDescriptor(f);
+  if (desc->address != (uint8_t *)0x02069000U) {
+    chprintf(out, "settings window not at 0x02069000 FAIL\r\n");
+    return false;
+  }
+  for (i = 0U; i < sizeof(data); i++) {
+    data[i] = (uint8_t)(i * 7U + 1U);
+  }
+  gptStart(&GPTD3, &gcfg);
+  gptStartContinuous(&GPTD3, 200U);
+  ok &= efl_step(f, EFL_ERASE, "erase 0x02069000", NULL, 0U);
+  ok &= flashVerifyErase(f, 0U) == FLASH_NO_ERROR;
+  ok &= efl_step(f, EFL_PROGRAM, "program 256 bytes across a page", data,
+                 sizeof(data));
+  ok &= memcmp(desc->address + 200U, data, sizeof(data)) == 0;
+  ok &= efl_step(f, EFL_ERASE, "erase again", NULL, 0U);
+  ok &= flashVerifyErase(f, 0U) == FLASH_NO_ERROR;
+  gptStopTimer(&GPTD3);
+  gptStop(&GPTD3);
+  eflStop(&EFLD1);
+  return ok;
+}
+
+/*===========================================================================*/
 /* Main.                                                                     */
 /*===========================================================================*/
 
@@ -1153,6 +1248,9 @@ static void run(const char *line) {
   else if (strcmp(line, "i2c") == 0) {
     chprintf(out, "i2c %s\r\n", cmd_i2c() ? "ok" : "FAIL");
   }
+  else if (strcmp(line, "efl") == 0) {
+    chprintf(out, "efl %s\r\n", cmd_efl() ? "ok" : "FAIL");
+  }
   else if (strcmp(line, "keys") == 0) {
     bool ok = cmd_keys_wait();
     if (ok) {
@@ -1174,7 +1272,7 @@ static void run(const char *line) {
     leave();
   }
   else if (line[0] != '\0') {
-    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc pads uart spi pwm i2c keys boot\r\n");
+    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc pads uart spi pwm i2c keys efl boot\r\n");
   }
 }
 

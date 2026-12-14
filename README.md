@@ -354,6 +354,7 @@ holds up interrupts (readable over SWD).
 | `pwm` | The PWM block's shared clock: a second driver at another frequency is refused, at the same one accepted; a refused pad fails `pwmStart()` and frees the clock |
 | `i2c` | I2CD1 and I2CD2 on pads 1 and 5 with nothing attached: a write, a read and a write-then-read are NACKed in about 10 SCL periods at 100 kHz, 400 kHz and 1 MHz; SDA held low times out, and a restart recovers |
 | `keys` | Waits up to 60 s for S and E to be held, then runs the pad paths over them (below) |
+| `efl` | How long flash operations hold off interrupts, on the settings window's first sector (0x02069000, used by neither the stock firmware nor QMK's wear leveling): a sector erase, a 256-byte program across a page, a second erase, each with the longest gap between the calls of a 10 kHz timer interrupt and the system ticks counted |
 | `boot` | Leave for the vendor bootloader |
 
 `keys` uses the matrix as wiring: S joins row pad 8 to column pad 21 and E joins row pad 7 to column pad 22, through the
@@ -404,6 +405,12 @@ Checked with the tests on the GMK68 (2026-12-09): the self-test passes (all 7, w
 is 100.08% of the expected core cycles; ISR latency 2402 cycles), the USB test echoes 12, 95 and 1000 bytes and leaves
 for the bootloader on "boot", and the flash test passes.
 
+Flash timing, measured with the HAL test's `efl` (2026-12-14): a sector erase takes 18.7 ms and no interrupt runs
+during all of it, although the driver calls the ROM routine with interrupts enabled (likely because the handlers run from flash); the
+system tick loses those 18 ms (1 tick counted where 19 were due). Programming 256 bytes across a page boundary takes
+10.5 ms, with interrupts held off up to 4.2 ms at a time. QMK's wear leveling erases only when it compacts its log, so
+the keyboard misses about 19 ms of interrupts then.
+
 Not checked yet:
 
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
@@ -415,8 +422,7 @@ Not checked yet:
   done, but no SETUP at all, so the core answers by itself. Connecting at once, or waiting before `usbStart()` instead,
   enumerates cleanly; QMK connects at once and had no errors in about 25 enumerations. The cause inside the core isn't
   known; it may be related to the soft-disconnect bit not being seen reliably (see the bootloader jump below).
-* Flash: how long an erase holds off interrupts (system ticks, USB, Bluetooth); the flash test measures it in
-  `efl_result`, which hasn't been read yet. Whether
+* Flash: whether
   sector 0x02077000 can be used: the bootloader may need it, so the driver leaves it out.
 
 ## Next steps
@@ -433,8 +439,9 @@ Not checked yet:
    `event_set`, and `ING916_BLE_HOST_IDLE_TICKS` sets the idle wait, with counters (`ing916BleHostStats()`) to see
    whether the platform signals all the controller's work, so that the wait can grow. On the GMK68 it does: with a
    16-tick wait Bluetooth works as with 1, with 13 times fewer controller runs (2026-12-11); the GMK68 sets 16. The port also
-   vendors the SDK's ADC driver (`peripheral_adc.c`; its factory calibration getters may write the factory data
-   sector, so apps that must not write it wrap them, as the GMK68 does).
+   has an ADC driver on the SDK's ADC code (see [Timers, watchdog and ADC](#timers-watchdog-and-adc)), with read-only
+   factory-data getters in place of the SDK's, which may write the factory data sector; the GMK68's battery level in
+   QMK uses it (since 2026-12-14).
 3. Power management: the idle thread already waits with WFI; still to do, the platform's deep sleep (its sleep
    callbacks, the tick across a sleep, restoring the peripherals on wake-up).
 

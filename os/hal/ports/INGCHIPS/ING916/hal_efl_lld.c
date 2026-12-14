@@ -22,9 +22,12 @@
  *          - erase_flash_sector(): ROM erase-and-program of one sector with
  *            the word 0xFFFFFFFF. Called with interrupts enabled, like the
  *            stock firmware does: the ROM routine takes care of code
- *            running from flash.
+ *            running from flash. No interrupt runs during it all the same
+ *            (likely because the handlers run from flash): measured on the GMK68, an erase
+ *            takes 18.7 ms and holds every interrupt off for all of it,
+ *            system ticks included.
  *          - write_flash(): ROM page program, interrupts masked for each
- *            page, then a D-cache flush so that memory-mapped reads see the
+ *            page (up to about 4 ms a page, measured), then a D-cache flush so that memory-mapped reads see the
  *            new data. It refuses to program a bit from 0 to 1, and checks
  *            the result.
  *          write_flash() needs its source in RAM, so data goes through a
