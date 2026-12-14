@@ -38,13 +38,15 @@
 #include "chprintf.h"
 #include "platform_api.h"
 #include "peripheral_sysctrl.h"
+#include "peripheral_pinctrl.h"
+#include "peripheral_gpio.h"
 #include "ing916_rescue.h"
 #include "usbcfg.h"
 
 #define START_FAIL_DELAY_MS         1500U
 #define CONFIGURE_TIMEOUT_MS        20000U
 #define IDLE_TIMEOUT_MS             60000U
-#define COMMAND_TIMEOUT_MS          30000U
+#define COMMAND_TIMEOUT_MS          90000U
 
 static BaseSequentialStream *out = (BaseSequentialStream *)&SDU1;
 
@@ -316,6 +318,807 @@ static void cmd_adc(void) {
 }
 
 /*===========================================================================*/
+/* Pads                                                                      */
+/*===========================================================================*/
+
+/* Pads the GMK68 leaves unconnected to anything QMK uses (matrix, LEDs,
+   USB, VBUS, charge, battery): the loopback tests use them.*/
+static const uint8_t free_pads[] = {1, 5, 6, 19, 20, 24, 25, 26, 29, 38, 40, 41};
+
+static const struct {
+  io_source_t   src;
+  const char    *name;
+} out_funcs[] = {
+  {IO_SOURCE_UART0_TXD, "U0TX"}, {IO_SOURCE_UART1_TXD, "U1TX"},
+  {IO_SOURCE_SPI0_CLK_OUT, "S0CK"}, {IO_SOURCE_SPI0_MOSI_OUT, "S0DO"},
+  {IO_SOURCE_SPI1_CLK_OUT, "S1CK"}, {IO_SOURCE_SPI1_MOSI_OUT, "S1DO"},
+  {IO_SOURCE_I2C0_SCL_OUT, "I0CL"}, {IO_SOURCE_I2C0_SDA_OUT, "I0DA"},
+  {IO_SOURCE_PWM0_A, "P0A"}, {IO_SOURCE_PWM0_B, "P0B"},
+  {IO_SOURCE_PWM1_A, "P1A"}, {IO_SOURCE_PWM1_B, "P1B"},
+  {IO_SOURCE_PWM2_A, "P2A"}, {IO_SOURCE_PWM2_B, "P2B"},
+  {IO_SOURCE_I2C1_SCL_OUT, "I1CL"}, {IO_SOURCE_I2C1_SDA_OUT, "I1DA"},
+};
+
+/* Lists which output functions each free pad can carry.*/
+static void list_pads(const uint8_t *pads, size_t np) {
+  unsigned i, f;
+
+  for (i = 0U; i < np; i++) {
+    chprintf(out, "pad %2u:", (unsigned)pads[i]);
+    for (f = 0U; f < sizeof(out_funcs) / sizeof(out_funcs[0]); f++) {
+      if (PINCTRL_SetPadMux(pads[i], out_funcs[f].src) == 0) {
+        chprintf(out, " %s", out_funcs[f].name);
+      }
+    }
+    (void)PINCTRL_SetPadMux(pads[i], IO_SOURCE_GPIO);
+    chprintf(out, " | in:");
+    if (PINCTRL_SelUartIn(UART_PORT_0, pads[i], IO_NOT_A_PIN) == 0) {
+      chprintf(out, " U0RX");
+    }
+    (void)PINCTRL_SelUartIn(UART_PORT_0, IO_NOT_A_PIN, IO_NOT_A_PIN);
+    if (PINCTRL_SelUartIn(UART_PORT_1, pads[i], IO_NOT_A_PIN) == 0) {
+      chprintf(out, " U1RX");
+    }
+    (void)PINCTRL_SelUartIn(UART_PORT_1, IO_NOT_A_PIN, IO_NOT_A_PIN);
+    if (PINCTRL_SelSpiPins(SPI_PORT_0, IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN,
+                           IO_NOT_A_PIN, pads[i], IO_NOT_A_PIN) != -5) {
+      chprintf(out, " S0DI");
+    }
+    if (PINCTRL_SelSpiPins(SPI_PORT_1, IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN,
+                           IO_NOT_A_PIN, pads[i], IO_NOT_A_PIN) != -5) {
+      chprintf(out, " S1DI");
+    }
+    (void)PINCTRL_SelSpiPins(SPI_PORT_0, IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN,
+                             IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN);
+    (void)PINCTRL_SelSpiPins(SPI_PORT_1, IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN,
+                             IO_NOT_A_PIN, IO_NOT_A_PIN, IO_NOT_A_PIN);
+    (void)PINCTRL_SetPadMux(pads[i], IO_SOURCE_GPIO);
+    chprintf(out, "\r\n");
+    chThdSleepMilliseconds(20);
+  }
+}
+
+/* The GMK68's matrix pads: rows (driven) then columns (pulled down).*/
+static const uint8_t row_pads[] = {39, 7, 8, 9, 10};
+static const uint8_t col_pads[] = {37, 36, 21, 22, 0, 14, 13, 12, 31, 35, 34,
+                                   33, 32, 15, 4, 3, 2};
+
+static void cmd_pads(void) {
+
+  chprintf(out, "free pads:\r\n");
+  list_pads(free_pads, sizeof(free_pads));
+  chprintf(out, "matrix rows:\r\n");
+  list_pads(row_pads, sizeof(row_pads));
+  chprintf(out, "matrix columns:\r\n");
+  list_pads(col_pads, sizeof(col_pads));
+  chprintf(out, "pads ok\r\n");
+}
+
+static void pad_dir(uint8_t pad, bool oe, bool ie) {
+  GIO_TypeDef *g = pad >= 21U ? APB_GPIO1 : APB_GPIO0;
+  uint32_t bit = 1U << (pad >= 21U ? pad - 21U : pad);
+
+  g->ChDir = oe ? (g->ChDir | bit) : (g->ChDir & ~bit);
+  g->IOIE = ie ? (g->IOIE | bit) : (g->IOIE & ~bit);
+}
+
+static uint8_t pad_in(uint8_t pad) {
+  GIO_TypeDef *g = pad >= 21U ? APB_GPIO1 : APB_GPIO0;
+
+  return (uint8_t)((g->DataIn >> (pad >= 21U ? pad - 21U : pad)) & 1U);
+}
+
+static void pad_out(uint8_t pad, uint8_t v) {
+  GIO_WriteValue((GIO_Index_t)pad, v);
+}
+
+/*
+ * Two-pad links through held keys. A pad's input reads 0 while its output
+ * driver is on, so a pad cannot read back its own output: the tests need a
+ * second pad wired to the first. The matrix gives two: S joins row pad 8 to
+ * column pad 21 and E joins row pad 7 to column pad 22, through the key's
+ * diode. The row drives the high level, the column's pull-down gives the low
+ * one, so the link's fall time bounds its speed.
+ */
+typedef struct {
+  const char    *key;
+  uint8_t       out, in;
+} keylink_t;
+
+static const keylink_t links[2] = {{"S", 8U, 21U}, {"E", 7U, 22U}};
+static bool linked;
+static uint32_t link_max_hz;
+
+static void links_idle(void) {
+  unsigned i;
+
+  for (i = 0U; i < 2U; i++) {
+    (void)PINCTRL_SetPadMux(links[i].out, IO_SOURCE_GPIO);
+    (void)PINCTRL_SetPadMux(links[i].in, IO_SOURCE_GPIO);
+    (void)PINCTRL_Pull(links[i].in, PINCTRL_PULL_DOWN);
+    pad_dir(links[i].in, false, true);
+    pad_out(links[i].out, 0U);
+    pad_dir(links[i].out, true, false);
+  }
+}
+
+/* Each row drives only its own column: both keys held, nothing else.*/
+static bool links_held(void) {
+  unsigned i, j;
+
+  for (i = 0U; i < 2U; i++) {
+    for (j = 0U; j < 2U; j++) {
+      pad_out(links[j].out, j == i ? 1U : 0U);
+    }
+    chThdSleepMicroseconds(300);
+    for (j = 0U; j < 2U; j++) {
+      if (pad_in(links[j].in) != (j == i ? 1U : 0U)) {
+        pad_out(links[i].out, 0U);
+        return false;
+      }
+    }
+  }
+  pad_out(links[1].out, 0U);
+  chThdSleepMicroseconds(300);
+  return (pad_in(links[0].in) == 0U) && (pad_in(links[1].in) == 0U);
+}
+
+/* Time for the column to fall once its row stops driving, in ns.*/
+static uint32_t link_fall_ns(const keylink_t *l) {
+  uint32_t t0, us, n, reads = 0U;
+
+  /* The cost of one read.*/
+  chSysLock();
+  t0 = us_now();
+  for (n = 0U; n < 10000U; n++) {
+    reads += pad_in(l->in);
+  }
+  us = us_now() - t0;
+  chSysUnlock();
+  (void)reads;
+  pad_out(l->out, 1U);
+  chThdSleepMicroseconds(100);
+  chSysLock();
+  pad_out(l->out, 0U);
+  for (n = 0U; (n < 100000U) && (pad_in(l->in) != 0U); n++) {
+  }
+  chSysUnlock();
+  return (uint32_t)(((uint64_t)n * us * 1000U) / 10000U);
+}
+
+/* Waits up to 60 s for S and E, then measures both links.*/
+static bool cmd_keys_wait(void) {
+  systime_t start = chVTGetSystemTime();
+  unsigned stable = 0U, i;
+  uint32_t worst = 0U;
+
+  links_idle();
+  chprintf(out, "hold S and E together (60 s)\r\n");
+  while (stable < 10U) {
+    if (chVTTimeElapsedSinceX(start) > TIME_S2I(60)) {
+      chprintf(out, "S and E not held FAIL\r\n");
+      return false;
+    }
+    stable = links_held() ? stable + 1U : 0U;
+    chThdSleepMilliseconds(20);
+  }
+  for (i = 0U; i < 2U; i++) {
+    uint32_t ns = link_fall_ns(&links[i]);
+    chprintf(out, "key %s: pad %u to pad %u, falls in %lu ns\r\n", links[i].key,
+             (unsigned)links[i].out, (unsigned)links[i].in, (unsigned long)ns);
+    worst = ns > worst ? ns : worst;
+  }
+  /* A bit time of at least four fall times.*/
+  /* The fall is only measured to a pad read; 1 Mbit/s fails over a key
+     while the internal loopback passes, so at most 500 kbit/s.*/
+  link_max_hz = worst < 500U ? 500000U : 250000000U / worst;
+  chprintf(out, "links good to about %lu bit/s\r\n", (unsigned long)link_max_hz);
+  return true;
+}
+
+/* Checked again after a test: a key let go spoils it.*/
+static bool links_still_held(void) {
+  bool ok;
+
+  links_idle();
+  ok = links_held();
+  if (!ok) {
+    chprintf(out, "a key was let go: results above unreliable FAIL\r\n");
+  }
+  return ok;
+}
+
+/* First free pad that can carry an output function.*/
+static uint8_t pad_for(io_source_t src, uint8_t skip) {
+  unsigned i;
+
+  for (i = 0U; i < sizeof(free_pads); i++) {
+    if ((free_pads[i] != skip) &&
+        (PINCTRL_SetPadMux(free_pads[i], src) == 0)) {
+      (void)PINCTRL_SetPadMux(free_pads[i], IO_SOURCE_GPIO);
+      return free_pads[i];
+    }
+  }
+  return ING916_NO_PAD;
+}
+
+/* Samples a pad for about ms milliseconds: high fraction (per mille) and
+   rising edges per second.*/
+static void sample_pad(uint8_t pad, uint32_t ms, uint32_t *duty_pm,
+                       uint32_t *hz) {
+  uint32_t t0 = us_now(), us, n = 0U, high = 0U, edges = 0U, first = 0U,
+           last = 0U;
+  uint8_t prev;
+
+  prev = pad_in(pad);
+  do {
+    uint8_t v = pad_in(pad);
+    n++;
+    high += v;
+    if ((v != 0U) && (prev == 0U)) {
+      us = us_now();
+      if (edges == 0U) {
+        first = us;
+      }
+      last = us;
+      edges++;
+    }
+    prev = v;
+  } while ((us_now() - t0) < ms * 1000U);
+  *duty_pm = (uint32_t)(((uint64_t)high * 1000U) / n);
+  *hz = edges > 1U ? (uint32_t)(((uint64_t)(edges - 1U) * 1000000U) /
+                                (last - first)) : 0U;
+}
+
+/*===========================================================================*/
+/* uart                                                                      */
+/*===========================================================================*/
+
+static uint8_t utx[256], urx[256];
+
+static void drain(SerialDriver *sdp) {
+  uint8_t b;
+
+  while (chnReadTimeout(sdp, &b, 1U, TIME_MS2I(2)) == 1U) {
+  }
+}
+
+/* Sends n bytes and reads them back; returns false on a mismatch.*/
+static bool uart_loop(SerialDriver *sdp, const char *name,
+                      const SerialConfig *cfg, size_t n, const char *what) {
+  uint32_t t0, us, bits, expect_us;
+  size_t got, i;
+  unsigned bad = 0U;
+  eventflags_t flags;
+  event_listener_t el;
+  bool ok;
+
+  sdStart(sdp, cfg);
+  if (linked && (cfg->rx_pad != ING916_NO_PAD)) {
+    (void)PINCTRL_Pull(cfg->rx_pad, PINCTRL_PULL_DOWN);
+    chThdSleepMilliseconds(1);
+  }
+  drain(sdp);
+  chEvtRegisterMaskWithFlags(chnGetEventSource(sdp), &el, EVENT_MASK(1),
+                             (eventflags_t)-1);
+  (void)chEvtGetAndClearFlags(&el);
+  for (i = 0U; i < n; i++) {
+    utx[i] = (uint8_t)(i * 7U + 3U);
+  }
+  memset(urx, 0, sizeof(urx));
+  /* Written and read together: the queues are smaller than the data.*/
+  t0 = us_now();
+  {
+    size_t sent = 0U;
+    got = 0U;
+    while ((got < n) && ((us_now() - t0) < 1000000U)) {
+      if (sent < n) {
+        sent += chnWriteTimeout(sdp, &utx[sent], n - sent, TIME_IMMEDIATE);
+      }
+      got += chnReadTimeout(sdp, &urx[got], n - got, TIME_IMMEDIATE);
+    }
+  }
+  us = us_now() - t0;
+  flags = chEvtGetAndClearFlags(&el);
+  chEvtUnregister(chnGetEventSource(sdp), &el);
+  for (i = 0U; i < got; i++) {
+    if (urx[i] != utx[i]) {
+      bad++;
+    }
+  }
+  bits = 1U + 8U + 1U + ((cfg->lcr_h & ING916_SD_LCR_PARITY_ODD) != 0U ? 1U : 0U);
+  expect_us = (uint32_t)(((uint64_t)n * bits * 1000000U) / cfg->speed);
+  ok = (got == n) && (bad == 0U) && (us + 50U >= expect_us) &&
+       (us < expect_us + expect_us / 10U + 2000U) &&
+       ((flags & (SD_OVERRUN_ERROR | SD_PARITY_ERROR | SD_FRAMING_ERROR |
+                  SD_QUEUE_FULL_ERROR)) == 0U);
+  {
+    bool beyond = !cfg->loopback && (cfg->speed > link_max_hz);
+    chprintf(out, "%s %s %lu baud: %u/%u bytes back, %u wrong, %lu us (line %lu us), flags %04lx%s\r\n",
+             name, what, (unsigned long)cfg->speed, (unsigned)got, (unsigned)n,
+             bad, (unsigned long)us, (unsigned long)expect_us,
+             (unsigned long)flags,
+             ok ? "" : (beyond ? " (beyond the key link)" : " FAIL"));
+    ok |= beyond;
+  }
+  sdStop(sdp);
+  return ok;
+}
+
+static bool cmd_uart(void) {
+  static const SerialDriver *const sds[] = {&SD1, &SD2};
+  static const char *const names[] = {"SD1", "SD2"};
+  bool ok = true;
+  unsigned u;
+
+  for (u = 0U; u < 2U; u++) {
+    SerialDriver *sdp = (SerialDriver *)sds[u];
+    SerialConfig cfg = {.speed = 115200U, .tx_pad = ING916_NO_PAD,
+                        .rx_pad = ING916_NO_PAD, .lcr_h = 0U,
+                        .loopback = true};
+
+    if (!linked) {
+      ok &= uart_loop(sdp, names[u], &cfg, 200U, "internal");
+      cfg.speed = 1000000U;
+      ok &= uart_loop(sdp, names[u], &cfg, 256U, "internal");
+      cfg.speed = 9600U;
+      ok &= uart_loop(sdp, names[u], &cfg, 20U, "internal");
+      cfg.speed = 115200U;
+      cfg.lcr_h = ING916_SD_LCR_BITS_8 | ING916_SD_LCR_PARITY_EVEN;
+      ok &= uart_loop(sdp, names[u], &cfg, 100U, "internal 8E1");
+      continue;
+    }
+
+    /* TX on row pad 8, RX on column pad 21, through S.*/
+    cfg.loopback = false;
+    cfg.tx_pad = links[0].out;
+    cfg.rx_pad = links[0].in;
+    cfg.speed = 9600U;
+    ok &= uart_loop(sdp, names[u], &cfg, 20U, "key S");
+    cfg.speed = 115200U;
+    ok &= uart_loop(sdp, names[u], &cfg, 200U, "key S");
+    cfg.lcr_h = ING916_SD_LCR_BITS_8 | ING916_SD_LCR_PARITY_EVEN;
+    ok &= uart_loop(sdp, names[u], &cfg, 100U, "key S 8E1");
+    cfg.lcr_h = 0U;
+    cfg.speed = 460800U;
+    ok &= uart_loop(sdp, names[u], &cfg, 200U, "key S");
+    cfg.speed = 1000000U;
+    ok &= uart_loop(sdp, names[u], &cfg, 256U, "key S");
+  }
+  return ok;
+}
+
+/*===========================================================================*/
+/* spi                                                                       */
+/*===========================================================================*/
+
+static uint8_t stx[1024], srx[1024];
+
+static bool spi_case(SPIDriver *spip, const char *name, SPIConfig *cfg,
+                     size_t n, const char *what) {
+  uint32_t fb = cfg->frame_bits == 0U ? 8U : cfg->frame_bits;
+  size_t fs = fb <= 8U ? 1U : (fb <= 16U ? 2U : 4U);
+  uint32_t mask = fb == 32U ? 0xFFFFFFFFU : ((1U << fb) - 1U);
+  uint32_t t0, us, line_us;
+  size_t i;
+  unsigned bad = 0U;
+  msg_t msg;
+  bool ok;
+
+  for (i = 0U; i < n * fs; i++) {
+    stx[i] = (uint8_t)(i * 13U + 5U);
+  }
+  memset(srx, 0, sizeof(srx));
+  msg = spiStart(spip, cfg);
+  if (linked && (cfg->miso_pad != ING916_NO_PAD)) {
+    (void)PINCTRL_Pull(cfg->miso_pad, PINCTRL_PULL_DOWN);
+  }
+  t0 = us_now();
+  if (msg == HAL_RET_SUCCESS) {
+    msg = spiExchange(spip, n, stx, srx);
+  }
+  us = us_now() - t0;
+  for (i = 0U; (cfg->miso_pad != ING916_NO_PAD) && (i < n); i++) {
+    uint32_t a, b;
+    if (fs == 1U) {
+      a = stx[i]; b = srx[i];
+    }
+    else if (fs == 2U) {
+      a = ((uint16_t *)(void *)stx)[i]; b = ((uint16_t *)(void *)srx)[i];
+    }
+    else {
+      a = ((uint32_t *)(void *)stx)[i]; b = ((uint32_t *)(void *)srx)[i];
+    }
+    if ((a & mask) != (b & mask)) {
+      if (bad == 0U) {
+        chprintf(out, "  first bad frame %u: sent %08lx got %08lx\r\n",
+                 (unsigned)i, (unsigned long)a, (unsigned long)b);
+      }
+      bad++;
+    }
+  }
+  line_us = (uint32_t)(((uint64_t)n * fb * 1000000U) / cfg->sck_hz);
+  ok = (msg == MSG_OK) && (bad == 0U) && (us + 20U >= line_us) &&
+       (us < line_us * 3U + 2000U);
+  {
+    bool beyond = (cfg->miso_pad != ING916_NO_PAD) && (msg == MSG_OK) &&
+                  (cfg->sck_hz > link_max_hz);
+    chprintf(out, "%s %s %lu Hz %lu-bit mode %u: %u frames, %u wrong, %lu us (line %lu us)%s\r\n",
+             name, what, (unsigned long)cfg->sck_hz, (unsigned long)fb,
+             (unsigned)cfg->mode, (unsigned)n, bad, (unsigned long)us,
+             (unsigned long)line_us,
+             ok ? "" : (beyond ? " (beyond the key link)" : " FAIL"));
+    ok |= beyond;
+  }
+  return ok;
+}
+
+static bool cmd_spi(void) {
+  static const struct {
+    SPIDriver   *spip;
+    const char  *name;
+    io_source_t sck;
+  } spis[] = {{&SPID1, "SPID1", IO_SOURCE_SPI0_CLK_OUT},
+              {&SPID2, "SPID2", IO_SOURCE_SPI1_CLK_OUT}};
+  bool ok = true;
+  unsigned u;
+
+  for (u = 0U; u < 2U; u++) {
+    SPIDriver *spip = spis[u].spip;
+    const char *name = spis[u].name;
+    uint8_t sck = pad_for(spis[u].sck, ING916_NO_PAD);
+    SPIConfig cfg;
+    uint32_t r;
+    size_t i;
+    unsigned bad;
+
+    memset(&cfg, 0, sizeof(cfg));
+    if (sck == ING916_NO_PAD) {
+      chprintf(out, "%s: no free pad for SCK FAIL\r\n", name);
+      ok = false;
+      continue;
+    }
+    cfg.sck_pad = sck;
+    cfg.mosi_pad = ING916_NO_PAD;
+    cfg.miso_pad = ING916_NO_PAD;
+    if (!linked) {
+      /* Completion and timing, and transfers longer than one command.*/
+      chprintf(out, "%s: SCK pad %u, no MISO\r\n", name, (unsigned)sck);
+      cfg.sck_hz = 24000000U;
+      ok &= spi_case(spip, name, &cfg, 1000U, "exchange");
+      cfg.sck_hz = 1000000U;
+      ok &= spi_case(spip, name, &cfg, 600U, "exchange");
+      cfg.sck_hz = 6000000U;
+      cfg.frame_bits = 32U;
+      ok &= spi_case(spip, name, &cfg, 200U, "exchange");
+      cfg.frame_bits = 0U;
+      (void)spiStart(spip, &cfg);
+      r = (uint32_t)spiSend(spip, 700U, stx);
+      r |= (uint32_t)spiReceive(spip, 700U, srx);
+      r |= (uint32_t)spiIgnore(spip, 50U);
+      chprintf(out, "%s send/receive/ignore: %s%s\r\n", name,
+               r == MSG_OK ? "ok" : "error", r == MSG_OK ? "" : " FAIL");
+      ok &= r == MSG_OK;
+
+      /* A pad the pin controller refuses: start fails, from running and
+         from stopped, and a good start follows.*/
+      cfg.mosi_pad = 20U;
+      r = (uint32_t)spiStart(spip, &cfg);
+      cfg.mosi_pad = ING916_NO_PAD;
+      cfg.miso_pad = 20U;
+      spiStop(spip);
+      r = (r == (uint32_t)HAL_RET_CONFIG_ERROR) &&
+          (spiStart(spip, &cfg) == HAL_RET_CONFIG_ERROR) &&
+          (spip->state == SPI_STOP) ? 1U : 0U;
+      cfg.miso_pad = ING916_NO_PAD;
+      r &= spiStart(spip, &cfg) == HAL_RET_SUCCESS ? 1U : 0U;
+      r &= spiIgnore(spip, 10U) == MSG_OK ? 1U : 0U;
+      chprintf(out, "%s refused pads: %s\r\n", name, r != 0U ? "start fails" : "FAIL");
+      ok &= r != 0U;
+      spiStop(spip);
+      continue;
+    }
+
+    /* MOSI on row pad 8, MISO on column pad 21, through S.*/
+    cfg.mosi_pad = links[0].out;
+    cfg.miso_pad = links[0].in;
+    chprintf(out, "%s: SCK pad %u, MOSI pad %u, MISO pad %u\r\n", name,
+             (unsigned)sck, (unsigned)cfg.mosi_pad, (unsigned)cfg.miso_pad);
+    cfg.sck_hz = 100000U;
+    ok &= spi_case(spip, name, &cfg, 600U, "exchange");
+    cfg.frame_bits = 16U;
+    cfg.mode = ING916_SPI_MODE3;
+    ok &= spi_case(spip, name, &cfg, 100U, "exchange");
+    cfg.frame_bits = 32U;
+    cfg.mode = ING916_SPI_MODE1;
+    cfg.lsb_first = true;
+    ok &= spi_case(spip, name, &cfg, 50U, "exchange lsb");
+    cfg.frame_bits = 12U;
+    cfg.mode = ING916_SPI_MODE2;
+    cfg.lsb_first = false;
+    ok &= spi_case(spip, name, &cfg, 100U, "exchange");
+    cfg.frame_bits = 0U;
+    cfg.mode = ING916_SPI_MODE0;
+    cfg.sck_hz = 500000U;
+    ok &= spi_case(spip, name, &cfg, 600U, "exchange");
+    cfg.sck_hz = 2000000U;
+    ok &= spi_case(spip, name, &cfg, 600U, "exchange");
+    cfg.sck_hz = 6000000U;
+    ok &= spi_case(spip, name, &cfg, 600U, "exchange");
+
+    /* Receive sends ones, which come back; then a polled frame.*/
+    cfg.sck_hz = 100000U;
+    (void)spiStart(spip, &cfg);
+    (void)PINCTRL_Pull(cfg.miso_pad, PINCTRL_PULL_DOWN);
+    r = (uint32_t)spiSend(spip, 100U, stx);
+    memset(srx, 0, sizeof(srx));
+    r |= (uint32_t)spiReceive(spip, 100U, srx);
+    for (i = 0U, bad = 0U; i < 100U; i++) {
+      bad += srx[i] != 0xFFU ? 1U : 0U;
+    }
+    r |= (uint32_t)spiIgnore(spip, 50U);
+    chprintf(out, "%s send/receive/ignore: %s, %u received bytes not 0xFF%s\r\n",
+             name, r == MSG_OK ? "ok" : "error", bad,
+             ((r == MSG_OK) && (bad == 0U)) ? "" : " FAIL");
+    ok &= (r == MSG_OK) && (bad == 0U);
+    r = spiPolledExchange(spip, 0xA5U);
+    chprintf(out, "%s polled: sent a5 got %02lx%s\r\n", name,
+             (unsigned long)r, r == 0xA5U ? "" : " FAIL");
+    ok &= r == 0xA5U;
+    spiStop(spip);
+  }
+  return ok;
+}
+
+/*===========================================================================*/
+/* pwm                                                                       */
+/*===========================================================================*/
+
+static bool pwm_check(const char *name, const char *what, uint8_t pad,
+                      uint32_t want_pm, uint32_t want_hz) {
+  if (pad == ING916_NO_PAD) {
+    return true;
+  }
+  /* A new width or period may wait for the running period to end.*/
+  chThdSleepMilliseconds(5);
+  uint32_t pm, hz;
+  bool ok;
+
+  sample_pad(pad, 30U, &pm, &hz);
+  ok = (pm + 20U >= want_pm) && (pm <= want_pm + 20U) &&
+       ((want_hz == 0U) ? (hz == 0U) :
+        ((hz + want_hz / 50U >= want_hz) && (hz <= want_hz + want_hz / 50U)));
+  chprintf(out, "%s %s: high %lu.%lu %%, %lu Hz (want %lu.%lu %%, %lu Hz)%s\r\n",
+           name, what, (unsigned long)(pm / 10U), (unsigned long)(pm % 10U),
+           (unsigned long)hz, (unsigned long)(want_pm / 10U),
+           (unsigned long)(want_pm % 10U), (unsigned long)want_hz,
+           ok ? "" : " FAIL");
+  return ok;
+}
+
+static bool cmd_pwm(void) {
+  static const struct {
+    PWMDriver   *pwmp;
+    const char  *name;
+    io_source_t a, b;
+  } pwms[] = {{&PWMD1, "PWMD1", IO_SOURCE_PWM0_A, IO_SOURCE_PWM0_B},
+              {&PWMD2, "PWMD2", IO_SOURCE_PWM1_A, IO_SOURCE_PWM1_B},
+              {&PWMD3, "PWMD3", IO_SOURCE_PWM2_A, IO_SOURCE_PWM2_B}};
+  bool ok = true;
+  unsigned u;
+
+  for (u = 0U; linked && (u < 3U); u++) {
+    PWMDriver *pwmp = pwms[u].pwmp;
+    const char *name = pwms[u].name;
+    /* A on row pad 8, read on pad 21 (S); B on row pad 7 where it can go,
+       read on pad 22 (E).*/
+    uint8_t pa = links[0].in;
+    uint8_t pb = PINCTRL_SetPadMux(links[1].out, pwms[u].b) == 0 ?
+                 links[1].in : ING916_NO_PAD;
+    PWMConfig cfg;
+
+    (void)PINCTRL_SetPadMux(links[1].out, IO_SOURCE_GPIO);
+    memset(&cfg, 0, sizeof(cfg));
+    chprintf(out, "%s: A on pad %u, B %s\r\n", name,
+             (unsigned)links[0].out, pb != ING916_NO_PAD ? "on pad 7" : "on no pad");
+    cfg.frequency = 2000000U;
+    cfg.period = 2000U;
+    cfg.channels[0].mode = PWM_OUTPUT_ACTIVE_HIGH;
+    cfg.pad_a = links[0].out;
+    cfg.pad_b = pb != ING916_NO_PAD ? links[1].out : ING916_NO_PAD;
+    if (pwmStart(pwmp, &cfg) != HAL_RET_SUCCESS) {
+      chprintf(out, "%s: start failed FAIL\r\n", name);
+      ok = false;
+      continue;
+    }
+    ok &= pwm_check(name, "idle A", pa, 0U, 0U);
+    ok &= pwm_check(name, "idle B", pb, 1000U, 0U);
+    pwmEnableChannel(pwmp, 0U, 500U);
+    ok &= pwm_check(name, "1 kHz 25% A", pa, 250U, 1000U);
+    ok &= pwm_check(name, "1 kHz 25% B", pb, 750U, 1000U);
+    pwmEnableChannel(pwmp, 0U, PWM_PERCENTAGE_TO_WIDTH(pwmp, 9000U));
+    ok &= pwm_check(name, "1 kHz 90% A", pa, 900U, 1000U);
+    pwmEnableChannel(pwmp, 0U, 0U);
+    ok &= pwm_check(name, "width 0 A", pa, 0U, 0U);
+    pwmEnableChannel(pwmp, 0U, 2000U);
+    ok &= pwm_check(name, "width = period A", pa, 1000U, 0U);
+    pwmChangePeriod(pwmp, 500U);
+    pwmEnableChannel(pwmp, 0U, 250U);
+    ok &= pwm_check(name, "4 kHz 50% A", pa, 500U, 4000U);
+    pwmDisableChannel(pwmp, 0U);
+    ok &= pwm_check(name, "disabled A", pa, 0U, 0U);
+    pwmStop(pwmp);
+
+    cfg.channels[0].mode = PWM_OUTPUT_ACTIVE_LOW;
+    (void)pwmStart(pwmp, &cfg);
+    ok &= pwm_check(name, "active-low idle A", pa, 1000U, 0U);
+    pwmEnableChannel(pwmp, 0U, 500U);
+    ok &= pwm_check(name, "active-low 25% A", pa, 750U, 1000U);
+    pwmStop(pwmp);
+
+    cfg.channels[0].mode = PWM_OUTPUT_ACTIVE_HIGH;
+    cfg.frequency = ING916_PWM_FREQ_32K;
+    cfg.period = 32U;
+    (void)pwmStart(pwmp, &cfg);
+    pwmEnableChannel(pwmp, 0U, 8U);
+    ok &= pwm_check(name, "32k / 32, 25% A", pa, 250U, rt_hz != 0U ? rt_hz / 32U : 1000U);
+    /* Small counts: an off-by-one in the period or the comparison shows.*/
+    pwmChangePeriod(pwmp, 4U);
+    pwmEnableChannel(pwmp, 0U, 1U);
+    ok &= pwm_check(name, "32k / 4, width 1 A", pa, 250U, rt_hz != 0U ? rt_hz / 4U : 8000U);
+    pwmEnableChannel(pwmp, 0U, 3U);
+    ok &= pwm_check(name, "32k / 4, width 3 A", pa, 750U, rt_hz != 0U ? rt_hz / 4U : 8000U);
+    pwmChangePeriod(pwmp, 2U);
+    pwmEnableChannel(pwmp, 0U, 1U);
+    ok &= pwm_check(name, "32k / 2, width 1 A", pa, 500U, rt_hz != 0U ? rt_hz / 2U : 16000U);
+    pwmStop(pwmp);
+  }
+
+  /* The block clock is shared.*/
+  {
+    PWMConfig c1, c2;
+    msg_t m;
+
+    memset(&c1, 0, sizeof(c1));
+    c1.frequency = 2000000U;
+    c1.period = 100U;
+    c1.pad_a = ING916_NO_PAD;
+    c1.pad_b = ING916_NO_PAD;
+    c2 = c1;
+    c2.frequency = 4000000U;
+    (void)pwmStart(&PWMD1, &c1);
+    m = pwmStart(&PWMD2, &c2);
+    chprintf(out, "second driver at another clock: %s%s\r\n",
+             m == HAL_RET_SUCCESS ? "accepted" : "refused",
+             m == HAL_RET_SUCCESS ? " FAIL" : "");
+    ok &= m != HAL_RET_SUCCESS;
+    if (m == HAL_RET_SUCCESS) {
+      pwmStop(&PWMD2);
+    }
+    m = pwmStart(&PWMD2, &c1);
+    chprintf(out, "second driver at the same clock: %s%s\r\n",
+             m == HAL_RET_SUCCESS ? "accepted" : "refused",
+             m == HAL_RET_SUCCESS ? "" : " FAIL");
+    ok &= m == HAL_RET_SUCCESS;
+    pwmStop(&PWMD2);
+
+    /* A refused pad fails the start and lets go of the block: PWMD1 alone
+       can then change the clock.*/
+    c2 = c1;
+    c2.pad_a = 20U;
+    m = pwmStart(&PWMD2, &c2);
+    chprintf(out, "refused pad: %s%s\r\n",
+             m == HAL_RET_SUCCESS ? "accepted" : "start fails",
+             m == HAL_RET_SUCCESS ? " FAIL" : "");
+    ok &= (m != HAL_RET_SUCCESS) && (PWMD2.state == PWM_STOP);
+    c2 = c1;
+    c2.frequency = 4000000U;
+    m = pwmStart(&PWMD1, &c2);
+    chprintf(out, "restart at another clock, alone: %s%s\r\n",
+             m == HAL_RET_SUCCESS ? "accepted" : "refused",
+             m == HAL_RET_SUCCESS ? "" : " FAIL");
+    ok &= m == HAL_RET_SUCCESS;
+    pwmStop(&PWMD1);
+  }
+  return ok;
+}
+
+/*===========================================================================*/
+/* i2c                                                                       */
+/*===========================================================================*/
+
+static bool i2c_nack(I2CDriver *i2cp, const char *name, uint32_t hz,
+                     const char *what, size_t tx, size_t rx) {
+  static const uint8_t txb[4] = {0x00, 0x11, 0x22, 0x33};
+  uint8_t rxb[4];
+  uint32_t t0, us, expect;
+  msg_t m;
+  i2cflags_t e;
+  bool ok;
+
+  t0 = us_now();
+  if (tx != 0U) {
+    m = i2cMasterTransmitTimeout(i2cp, 0x50U, txb, tx, rx != 0U ? rxb : NULL,
+                                 rx, TIME_MS2I(50));
+  }
+  else {
+    m = i2cMasterReceiveTimeout(i2cp, 0x50U, rxb, rx, TIME_MS2I(50));
+  }
+  us = us_now() - t0;
+  e = i2cGetErrors(i2cp);
+  /* Start, 9 address clocks, stop: about 10 SCL periods.*/
+  expect = 10000000U / hz;
+  ok = (m == MSG_RESET) && (e == I2C_ACK_FAILURE) && (us + 10U >= expect * 8U / 10U) &&
+       (us <= expect * 2U + 200U);
+  chprintf(out, "%s %lu Hz %s to an empty bus: %s, errors %02lx, %lu us (about %lu)%s\r\n",
+           name, (unsigned long)hz, what,
+           m == MSG_OK ? "ok" : (m == MSG_RESET ? "error" : "timeout"),
+           (unsigned long)e, (unsigned long)us, (unsigned long)expect,
+           ok ? "" : " FAIL");
+  if (m == MSG_TIMEOUT) {
+    i2cStop(i2cp);
+  }
+  return ok;
+}
+
+static bool cmd_i2c(void) {
+  static const struct {
+    I2CDriver   *i2cp;
+    const char  *name;
+    io_source_t scl, sda;
+  } i2cs[] = {{&I2CD1, "I2CD1", IO_SOURCE_I2C0_SCL_OUT, IO_SOURCE_I2C0_SDA_OUT},
+              {&I2CD2, "I2CD2", IO_SOURCE_I2C1_SCL_OUT, IO_SOURCE_I2C1_SDA_OUT}};
+  static const uint32_t speeds[] = {100000U, 400000U, 1000000U};
+  bool ok = true;
+  unsigned u, s;
+
+  for (u = 0U; u < 2U; u++) {
+    I2CDriver *i2cp = i2cs[u].i2cp;
+    const char *name = i2cs[u].name;
+    uint8_t scl = pad_for(i2cs[u].scl, ING916_NO_PAD);
+    uint8_t sda = pad_for(i2cs[u].sda, scl);
+    I2CConfig cfg = {.clock_speed = 100000U, .scl_pad = scl, .sda_pad = sda};
+    uint8_t b = 0U;
+    msg_t m;
+
+    if ((scl == ING916_NO_PAD) || (sda == ING916_NO_PAD)) {
+      chprintf(out, "%s: no free pads FAIL\r\n", name);
+      ok = false;
+      continue;
+    }
+    chprintf(out, "%s: SCL pad %u, SDA pad %u (no device: only NACKs)\r\n",
+             name, (unsigned)scl, (unsigned)sda);
+    for (s = 0U; s < 3U; s++) {
+      cfg.clock_speed = speeds[s];
+      i2cStart(i2cp, &cfg);
+      chprintf(out, "%s lines idle: SCL %u SDA %u\r\n", name,
+               (unsigned)((i2cp->i2c->Status >> 13) & 1U),
+               (unsigned)((i2cp->i2c->Status >> 14) & 1U));
+      ok &= i2c_nack(i2cp, name, speeds[s], "write 1", 1U, 0U);
+      ok &= i2c_nack(i2cp, name, speeds[s], "read 2", 0U, 2U);
+      ok &= i2c_nack(i2cp, name, speeds[s], "write 1 read 2", 1U, 2U);
+      i2cStop(i2cp);
+    }
+
+    /* SDA held low: the bus never frees.*/
+    cfg.clock_speed = 100000U;
+    i2cStart(i2cp, &cfg);
+    (void)PINCTRL_Pull(sda, PINCTRL_PULL_DOWN);
+    chThdSleepMilliseconds(2);
+    m = i2cMasterTransmitTimeout(i2cp, 0x50U, &b, 1U, NULL, 0U, TIME_MS2I(20));
+    chprintf(out, "%s with SDA pulled low: %s, errors %02lx%s\r\n", name,
+             m == MSG_OK ? "ok" : (m == MSG_RESET ? "error" : "timeout"),
+             (unsigned long)i2cGetErrors(i2cp), m != MSG_OK ? "" : " FAIL");
+    ok &= m != MSG_OK;
+    i2cStop(i2cp);
+    i2cStart(i2cp, &cfg);
+    ok &= i2c_nack(i2cp, name, 100000U, "write 1 after restart", 1U, 0U);
+    i2cStop(i2cp);
+  }
+  return ok;
+}
+
+/*===========================================================================*/
 /* Main.                                                                     */
 /*===========================================================================*/
 
@@ -335,13 +1138,43 @@ static void run(const char *line) {
   else if (strcmp(line, "adc") == 0) {
     cmd_adc();
   }
+  else if (strcmp(line, "pads") == 0) {
+    cmd_pads();
+  }
+  else if (strcmp(line, "uart") == 0) {
+    chprintf(out, "uart %s\r\n", cmd_uart() ? "ok" : "FAIL");
+  }
+  else if (strcmp(line, "spi") == 0) {
+    chprintf(out, "spi %s\r\n", cmd_spi() ? "ok" : "FAIL");
+  }
+  else if (strcmp(line, "pwm") == 0) {
+    chprintf(out, "pwm %s\r\n", cmd_pwm() ? "ok" : "FAIL");
+  }
+  else if (strcmp(line, "i2c") == 0) {
+    chprintf(out, "i2c %s\r\n", cmd_i2c() ? "ok" : "FAIL");
+  }
+  else if (strcmp(line, "keys") == 0) {
+    bool ok = cmd_keys_wait();
+    if (ok) {
+      linked = true;
+      ok &= cmd_uart();
+      ok &= links_still_held();
+      ok &= cmd_spi();
+      ok &= links_still_held();
+      ok &= cmd_pwm();
+      ok &= links_still_held();
+      linked = false;
+    }
+    links_idle();
+    chprintf(out, "keys %s\r\n", ok ? "ok" : "FAIL");
+  }
   else if (strcmp(line, "boot") == 0) {
     chprintf(out, "bootloader\r\n");
     chThdSleepMilliseconds(100);
     leave();
   }
   else if (line[0] != '\0') {
-    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc boot\r\n");
+    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc pads uart spi pwm i2c keys boot\r\n");
   }
 }
 

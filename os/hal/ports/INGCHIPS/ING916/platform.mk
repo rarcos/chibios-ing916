@@ -13,8 +13,9 @@
 # and its flash routines (BSP/eflash.c, which call the chip's mask ROM). Those
 # SDK sources are compiled through the ing916_sdk_*.c wrappers.
 #
-# HAL drivers: PAL, ST, USB, EFL, GPT (TMR0-2), WDG and ADC. Each is built
-# only when halconf.h enables it, and GPT, WDG and ADC also need their
+# HAL drivers: PAL, ST, USB, EFL, GPT (TMR0-2), WDG, ADC, SERIAL (UART0-1),
+# SPI (SPI0-1), I2C (I2C0-1) and PWM. Each is built only when halconf.h
+# enables it, and all but PAL, ST, USB and EFL also need their
 # ING916_*_USE_* switches in mcuconf.h.
 #
 # ing916_gen_os.c is part of the platform: it is the gen_os_driver_t the
@@ -39,6 +40,10 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/hal_gpt_lld.c \
                $(ING916_HAL)/hal_wdg_lld.c \
                $(ING916_HAL)/hal_adc_lld.c \
+               $(ING916_HAL)/hal_serial_lld.c \
+               $(ING916_HAL)/hal_spi_v2_lld.c \
+               $(ING916_HAL)/hal_i2c_lld.c \
+               $(ING916_HAL)/hal_pwm_lld.c \
                $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
                $(ING916_PORT)/os/various/ingchips/ing916_rescue.c \
                $(ING916_PORT)/os/various/ingchips/ing916_2p4g.c \

@@ -37,6 +37,11 @@
  */
 #define PLATFORM_NAME           "ING916"
 
+/**
+ * @brief   The SPI driver implements the version 2 SPI API.
+ */
+#define HAL_LLD_SELECT_SPI_V2   TRUE
+
 /*===========================================================================*/
 /* Driver pre-compile time settings.                                         */
 /*===========================================================================*/

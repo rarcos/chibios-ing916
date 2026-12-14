@@ -69,6 +69,10 @@
 #define ING916_SETTINGS_SIZE                0x0000E000U
 /** @} */
 
+/* Pad number meaning "no pad" in the drivers' pad settings (the SDK's
+   IO_NOT_A_PIN).*/
+#define ING916_NO_PAD                       0x7FU
+
 #endif /* ING916_REGISTRY_H */
 
 /** @} */

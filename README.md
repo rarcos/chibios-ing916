@@ -122,6 +122,51 @@ All three pass `demos/ING916-haltest` on the GMK68 (2026-12-14).
   ADC code with read-only factory-data getters: the SDK's own ones rewrite the factory data sector when they find no valid
   copy, and the port never writes that sector.
 
+### Serial, SPI, I2C and PWM
+
+Each is off until `mcuconf.h` enables it (`ING916_SERIAL_USE_UART0`/`1`, `ING916_SPI_USE_SPI0`/`1`,
+`ING916_I2C_USE_I2C0`/`1`, `ING916_PWM_USE_PWM0`/`1`/`2`). Each config names its pads (`ING916_NO_PAD` for none). The pin
+controller allows each function on some pads only: on the GMK68, pads 0, 2–4, 7–10, 12–15, 21, 22, 31, 34 and 35 carry
+every UART, SPI and I2C function, and of the pads the keyboard leaves free only 1, 5 and 6 do (the HAL test's `pads` lists
+them). A refused pad fails `spiStart()` and `pwmStart()`, and is a failed debug check in `sdStart()` and `i2cStart()`.
+
+A GPIO or UART RX input reads 0 from a pad whose output driver is on, so a pad can't read back its own output: a
+loopback needs two pads wired together. The HAL test gets them from the GMK68's matrix, with keys held down (see [the HAL test](#the-hal-test)).
+
+* **Serial** (`hal_serial_lld.c`): SD1 and SD2 are UART0 and UART1 (ARM PL011), on the 24 MHz oscillator, up to
+  1.5 Mbit/s. `SerialConfig` gives the speed, the pads, the frame (`ING916_SD_LCR_*`: 5 to 8 data bits, parity, two stop
+  bits; 0 is 8N1) and an internal loopback. RX is pulled up. Interrupt driven through the FIFOs; the RX
+  interrupt level is at bit 8 of `FifoSelect` (bit 3 on ARM's PL011), as the SDK writes it.
+* **SPI** (`hal_spi_v2_lld.c`, HAL SPI v2, so `HAL_LLD_SELECT_SPI_V2`): SPID1 is the AHB controller SPI0, SPID2 the APB one
+  SPI1 (Andes ATCSPI200), as masters. SCK is 24 MHz, or 12 MHz divided by 1 to 255; frames of 1 to 32 bits, modes 0–3,
+  MSB or LSB first. The controller samples MISO with its clock input, which has to be routed (from the SCK pad, as the
+  SDK's `PINCTRL_SelSpiPins()` does when given the clock pad; unrouted, nothing is received), so reception needs an
+  SCK pad. Chip select is a PAL line through `spiSelect()`. A command moves at most 512 frames, so the driver
+  chains them; at 24 MHz the FIFO refills leave gaps between frames (1000 bytes take about 800 µs, 333 µs on the wire).
+* **I2C** (`hal_i2c_lld.c`): I2CD1 and I2CD2 are I2C0 and I2C1 (Andes ATCIIC100), as masters with 7-bit addresses, up to
+  1 MHz, with the pads' pull-ups. A write, a read, or a write then a read after a repeated start, each of 1 to 256 bytes.
+  A missing ACK is `I2C_ACK_FAILURE`, lost arbitration `I2C_ARBITRATION_LOST`; a timeout resets the controller, and the
+  driver then needs `i2cStop()` and `i2cStart()`.
+* **PWM** (`hal_pwm_lld.c`, the enhanced API: `pwmStart()` returns a status): PWMD1–3 are the PWM block's three channels,
+  one ChibiOS channel each, on output A, with its complement on output B if `pad_b` is set. The counter runs from the
+  24 MHz oscillator divided by 1 to 15 or from the 32 kHz clock (`ING916_PWM_FREQ_32K`); the block has one clock, so a
+  driver started at another frequency while one runs is refused. The block has no interrupts: callbacks are refused.
+
+Checked with `demos/ING916-haltest` on the GMK68 (2026-12-14):
+
+* Serial: internal loopback at 9600 to 1 Mbit/s, 8N1 and 8E1; over a key (pad 8 to pad 21) at 9600, 115200, 115200 8E1
+  and 460800 (1 Mbit/s is past what the key carries), both UARTs.
+* SPI: timing and transfers longer than one command; over a key (MOSI pad 8, MISO pad 21), both controllers: 8, 12, 16
+  and 32-bit frames, all four modes, LSB first, 100 and 500 kHz (2 MHz is past what the key carries), send, receive,
+  ignore and a polled frame.
+* I2C: the NACK on an empty bus at 100 kHz, 400 kHz and 1 MHz, with the time it takes; recovery after a timeout. Nothing
+  was attached, so no transfer to a device has been checked.
+* PWM: all three channels over a key: idle, disabled and active-low levels, B as the complement of A, duty within 1 %
+  of 25, 50, 75 and 90 %, widths 0 and the full period, a period change, the 32 kHz clock; with period 4 the output
+  is 8 kHz and widths 1 and 3 give 25 and 75 %, so a period of N counts is N and the output is active for exactly the
+  width. The shared clock.
+* Refused pads fail `spiStart()` and `pwmStart()` and leave the drivers stopped.
+
 ### Memory
 
 Same layout as the stock GMK68 firmware, so the platform and vendor bootloader see what they expect:
@@ -147,7 +192,7 @@ in platform RAM get a long-branch veneer).
 | `os/common/startup/ARMCMx/compilers/GCC/ld/ING9168xx_app.ld` | Memory layout |
 | `os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk` | Startup makefile fragment |
 | `os/common/startup/ARMCMx/devices/ING916/cmparams.h` | Cortex-M4F parameters |
-| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`), timers (`hal_gpt_lld`), watchdog (`hal_wdg_lld`), ADC (`hal_adc_lld`, calibration through `ing916_sdk_adc.c`) |
+| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`), timers (`hal_gpt_lld`), watchdog (`hal_wdg_lld`), ADC (`hal_adc_lld`, calibration through `ing916_sdk_adc.c`), serial (`hal_serial_lld`), SPI (`hal_spi_v2_lld`), I2C (`hal_i2c_lld`), PWM (`hal_pwm_lld`) |
 | `os/hal/ports/INGCHIPS/ING916/ing916_sdk_*.c` | Compile the SDK sources the port uses, with their warnings off (QMK builds with `-Werror`) |
 | `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
@@ -157,7 +202,7 @@ in platform RAM get a long-branch veneer).
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
 | `demos/ING916-efl/` | Flash driver test image |
-| `demos/ING916-haltest/` | GPT, WDG and ADC test image: a serial console over USB |
+| `demos/ING916-haltest/` | HAL driver test image (GPT, WDG, ADC, serial, SPI, I2C, PWM): a serial console over USB |
 | `tools/fetch_deps.sh` | Fetches QMK (with its ChibiOS), and the full INGCHIPS SDK, at pinned commits into `ext/` |
 | `tools/vendor_sdk.sh` | Refreshes `os/common/ext/INGCHIPS` from the SDK checkout |
 | `tools/apis2ld.py` | Platform API addresses → linker script |
@@ -303,10 +348,23 @@ holds up interrupts (readable over SWD).
 | `wdg` | The watchdog fed every 300 ms for 3 s, then stopped: no reset |
 | `wdg bite` | The watchdog not fed: the chip resets after about 0.5 s and comes back as the test app |
 | `adc` | Channels 4 (the GMK68's battery divider) and 9 (1.2 V reference), linear, then 100 ms circular counting callbacks |
+| `pads` | Which UART, SPI, I2C and PWM outputs and inputs each free pad and each matrix pad can carry |
+| `uart` | SD1 and SD2 in internal loopback: 115200 (200 bytes), 1 Mbit/s (256), 9600 (20) and 8E1, each checked for content, errors and time on the wire |
+| `spi` | SPID1 and SPID2 with no MISO: 1000 bytes at 24 MHz, 600 at 1 MHz, 32-bit frames; send, receive and ignore; a refused pad fails `spiStart()` and a good start follows |
+| `pwm` | The PWM block's shared clock: a second driver at another frequency is refused, at the same one accepted; a refused pad fails `pwmStart()` and frees the clock |
+| `i2c` | I2CD1 and I2CD2 on pads 1 and 5 with nothing attached: a write, a read and a write-then-read are NACKed in about 10 SCL periods at 100 kHz, 400 kHz and 1 MHz; SDA held low times out, and a restart recovers |
+| `keys` | Waits up to 60 s for S and E to be held, then runs the pad paths over them (below) |
 | `boot` | Leave for the vendor bootloader |
 
+`keys` uses the matrix as wiring: S joins row pad 8 to column pad 21 and E joins row pad 7 to column pad 22, through the
+key's diode. The row drives the high level and the column's pull-down the low one, so the column falls slowly; `keys`
+measures the fall and counts speeds past what it allows as expected failures. Over S it checks the UARTs (9600,
+115200, 115200 8E1, 460800, 1 Mbit/s), SPI exchanges (MOSI on pad 8, MISO on pad 21: 8, 12, 16 and 32-bit frames, all
+four modes, LSB first, 100 kHz to 6 MHz; receive, polled), and the PWM channels' A output; over E, PWM0's B output. It
+checks again after each part that both keys are still held.
+
 Each prints `ok` or `FAIL`. Commands run below a thread that leaves for the bootloader after 60 s without a command, 20 s
-without a USB host, or a command still running after 30 s, so a hung driver doesn't need a power cycle. A ChibiOS halt (a
+without a USB host, or a command still running after 90 s, so a hung driver doesn't need a power cycle. A ChibiOS halt (a
 failed check, with the debug options the demo enables) stops that thread too, and does need one.
 
 ## Leaving for the vendor bootloader (checked on the GMK68)

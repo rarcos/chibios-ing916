@@ -32,5 +32,14 @@
 #define ING916_GPT_USE_TMR2                 TRUE
 #define ING916_WDG_USE_WDT                  TRUE
 #define ING916_ADC_USE_SADC                 TRUE
+#define ING916_SERIAL_USE_UART0             TRUE
+#define ING916_SERIAL_USE_UART1             TRUE
+#define ING916_SPI_USE_SPI0                 TRUE
+#define ING916_SPI_USE_SPI1                 TRUE
+#define ING916_I2C_USE_I2C0                 TRUE
+#define ING916_I2C_USE_I2C1                 TRUE
+#define ING916_PWM_USE_PWM0                 TRUE
+#define ING916_PWM_USE_PWM1                 TRUE
+#define ING916_PWM_USE_PWM2                 TRUE
 
 #endif /* MCUCONF_H */
