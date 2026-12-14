@@ -129,6 +129,7 @@ in platform RAM get a long-branch veneer).
 | `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
 | `os/various/ingchips/ing916_rescue.c` | Optional crash rescue: fault, assertion or halt → vendor bootloader. Used by the demos and the QMK board. It records what happened in `ing916_crash` first; with `-DING916_RESCUE_STOP=TRUE` it stops there instead, for a debugger to read over SWD |
+| `os/various/ingchips/ing916_2p4g.c` | Optional open driver for INGCHIPS's proprietary 2.4 GHz mode (master side), described in `docs/ING916_2P4G.md`; used by the GMK68's 2.4 GHz link with its stock dongle |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |

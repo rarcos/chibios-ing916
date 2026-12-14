@@ -15,8 +15,8 @@
 #
 # ing916_gen_os.c is part of the platform: it is the gen_os_driver_t the
 # INGCHIPS platform binary needs to start the app (it needs ChibiOS/RT).
-# ing916_rescue.c is optional (see ing916_rescue.h); unused, it is dropped
-# by the linker.
+# ing916_rescue.c and ing916_2p4g.c (the proprietary 2.4 GHz mode, see
+# docs/ING916_2P4G.md) are optional; unused, they are dropped by the linker.
 #
 # The app links against the platform binary's API, so the build must also
 # generate a linker script from $(ING916_BUNDLE)/apis.json with
@@ -34,6 +34,7 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/hal_efl_lld.c \
                $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
                $(ING916_PORT)/os/various/ingchips/ing916_rescue.c \
+               $(ING916_PORT)/os/various/ingchips/ing916_2p4g.c \
                $(ING916_HAL)/ing916_sdk_sysctrl.c \
                $(ING916_HAL)/ing916_sdk_pinctrl.c \
                $(ING916_HAL)/ing916_sdk_gpio.c \
