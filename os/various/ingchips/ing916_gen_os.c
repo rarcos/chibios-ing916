@@ -87,6 +87,9 @@ static void *host_param;
 static thread_t *host_thread;
 static uint32_t handle_cnt;
 
+/* Longest idle wait of the host thread (ing916BleSetIdleTicks()).*/
+static volatile sysinterval_t host_idle_ticks = (sysinterval_t)ING916_BLE_HOST_IDLE_TICKS;
+
 /* Counters, and the queue the host thread is waiting on (event_set wakes
    it, so that the controller runs).*/
 static ing916_ble_host_stats_t host_stats;
@@ -434,8 +437,8 @@ static int gen_queue_send_msg(gen_handle_t queue, void *msg) {
 
 /* Returns 0 with a message, non-zero otherwise. Runs the link layer first,
    as the noos driver does, then waits for a message, a platform event or
-   ING916_BLE_HOST_IDLE_TICKS (default 1: the controller is polled every
-   tick while idle).*/
+   host_idle_ticks (ING916_BLE_HOST_IDLE_TICKS at start, default 1: the
+   controller is polled every tick while idle).*/
 static int gen_queue_recv_msg(gen_handle_t queue, void *msg) {
   struct gen_queue *q = (struct gen_queue *)queue;
   int r = -1;
@@ -448,7 +451,7 @@ static int gen_queue_recv_msg(gen_handle_t queue, void *msg) {
     host_stats.waits++;
     waiting_queue = q;
     if (chBSemWaitTimeoutS(&q->data_ready,
-                           (sysinterval_t)ING916_BLE_HOST_IDLE_TICKS) == MSG_TIMEOUT) {
+                           host_idle_ticks) == MSG_TIMEOUT) {
       host_stats.wake_timeouts++;
     }
     waiting_queue = NULL;
@@ -573,6 +576,23 @@ static THD_FUNCTION(ble_host_thread, arg) {
   chRegSetThreadName("ble_host");
   platform_init_controller();
   host_entry(host_param);       /* Never returns.*/
+}
+
+/**
+ * @brief   Changes the longest idle wait of the BLE host thread.
+ * @details See @p ING916_BLE_HOST_IDLE_TICKS, the value at start. A longer
+ *          wait lets the chip sleep longer while the radio is quiet (the
+ *          platform's power saving, ing916_power.c); it takes effect from
+ *          the host thread's next wait.
+ *
+ * @param[in] ticks     system ticks, TIME_INFINITE to wait only for messages
+ *                      and platform events
+ *
+ * @api
+ */
+void ing916BleSetIdleTicks(sysinterval_t ticks) {
+
+  host_idle_ticks = ticks;
 }
 
 /**

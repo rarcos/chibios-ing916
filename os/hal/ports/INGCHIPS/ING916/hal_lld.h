@@ -73,11 +73,13 @@
 
 /**
  * @brief   Snapshot of the pin configuration: pin control (function, input
- *          selection, pulls, drive) and both GPIO blocks.
+ *          selection, pulls, drive) and both GPIO blocks, their interrupt
+ *          and debounce settings included.
  */
 typedef struct {
   uint32_t out[7], in[11], pe[2], ps[2], is[2], dr[3];
   uint32_t dout[2], dir[2], ioie[2], pull_en[2], pull_type[2];
+  uint32_t int_en[2], int_mod[2][3], deb_en[2], deb_ctrl[2];
 } ing916_pins_t;
 
 /*===========================================================================*/

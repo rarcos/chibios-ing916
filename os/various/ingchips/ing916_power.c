@@ -439,6 +439,12 @@ void ing916PowerIdle(void) {
 
   platform_os_idle_resumed_hook();
   ING916_POWER_TRACE(ING916_POWER_TP_RESUMED, done);
+
+  /* A thread the wake-up callback made ready runs now, not at the next
+     interrupt.*/
+  chSysLock();
+  chSchRescheduleS();
+  chSysUnlock();
 }
 
 /*===========================================================================*/

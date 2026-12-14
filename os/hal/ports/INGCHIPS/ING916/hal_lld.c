@@ -112,6 +112,12 @@ void ing916PinsSave(ing916_pins_t *p) {
     p->ioie[i]      = gio[i]->IOIE;
     p->pull_en[i]   = gio[i]->PullEn;
     p->pull_type[i] = gio[i]->PullType;
+    p->int_en[i]    = gio[i]->IntEn;
+    p->int_mod[i][0] = gio[i]->IntMod[0];
+    p->int_mod[i][1] = gio[i]->IntMod[1];
+    p->int_mod[i][2] = gio[i]->IntMod[2];
+    p->deb_en[i]    = gio[i]->DeBounceEn;
+    p->deb_ctrl[i]  = gio[i]->DeBounceCtrl;
   }
   for (i = 0U; i < 3U; i++)  p->dr[i]  = APB_PINCTRL->DR_CTRL[i];
 }
@@ -132,6 +138,12 @@ void ing916PinsRestore(const ing916_pins_t *p) {
     gio[i]->IOIE      = p->ioie[i];
     gio[i]->PullEn    = p->pull_en[i];
     gio[i]->PullType  = p->pull_type[i];
+    gio[i]->DeBounceCtrl = p->deb_ctrl[i];
+    gio[i]->DeBounceEn = p->deb_en[i];
+    gio[i]->IntMod[0] = p->int_mod[i][0];
+    gio[i]->IntMod[1] = p->int_mod[i][1];
+    gio[i]->IntMod[2] = p->int_mod[i][2];
+    gio[i]->IntEn     = p->int_en[i];
     APB_PINCTRL->PE_CTRL[i] = p->pe[i];
     APB_PINCTRL->PS_CTRL[i] = p->ps[i];
     APB_PINCTRL->IS_CTRL[i] = p->is[i];

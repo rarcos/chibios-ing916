@@ -177,8 +177,12 @@ Checked with `demos/ING916-haltest` on the GMK68 (2026-12-14):
 never goes past the first timer, and the ticks that went by are added to the system time afterwards. What the app must
 do: call `ing916PowerStart()` (and `ing916PowerStop()`), give the idle thread a stack for the platform's sleep code
 (`PORT_IDLE_THREAD_STACK_SIZE`, 1024 in the HAL test), start the BLE controller (`ing916BleStart()`) before allowing
-deep sleep, let the BLE host thread wait long enough for the chip to sleep (`ING916_BLE_HOST_IDLE_TICKS`), and stop
-the HAL drivers other than PAL and ST before a deep sleep or restart them in `wakeup`.
+deep sleep, let the BLE host thread wait long enough for the chip to sleep (`ING916_BLE_HOST_IDLE_TICKS`, or
+`ing916BleSetIdleTicks()` at run time), and stop the HAL drivers other than PAL and ST before allowing deep sleep,
+starting them again from a thread once it ends (`wakeup` runs inside the platform's sleep: it may only read
+registers and call I-class functions, to signal a thread; the idle thread reschedules after it). The pin snapshot
+kept across a deep sleep (`ing916PinsSave()`) includes the GPIO interrupt and debounce settings, so GPIO interrupts
+set as wake-ups stay set.
 
 Measured with the HAL test's `ds` on the GMK68 (2026-12-14):
 
@@ -199,6 +203,11 @@ Measured with the HAL test's `ds` on the GMK68 (2026-12-14):
   connected.
 * The platform's automatic clock reduction (`PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ`, on by default) stops USB while the
   chip sleeps: the host loses the device. Turn it off while USB is in use.
+
+On the GMK68 with QMK (2026-12-14, keyboard/zuoya/gmk68 on the `gmk68_wireless` branch: deep sleep while the radio
+sleeps, the matrix columns and the USB VBUS pin as wake-up sources, the BLE host running with nothing connected or
+advertising): a key and plugging the cable both woke the chip from deep sleep; 143 sleeps of up to 1020 ticks (1 s),
+all deep, 93.0 s asleep of 93.4 s.
 
 ### Memory
 
@@ -450,8 +459,7 @@ the keyboard misses about 19 ms of interrupts then.
 
 Not checked yet:
 
-* Deep sleep: waking by a key (the HAL test's key S as a wake-up source; the timer woke the chip every time), sleeps
-  longer than 500 ms, and deep sleep with a BLE connection or advertising.
+* Deep sleep with a BLE connection or advertising (waking by a key, and sleeps of 1 s, work: QMK on the GMK68).
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
   paths).
 * USB: three back-to-back SETUPs would be read wrongly.
@@ -482,8 +490,8 @@ Not checked yet:
    factory-data getters in place of the SDK's, which may write the factory data sector; the GMK68's battery level in
    QMK uses it (since 2026-12-14).
 3. Power management: the idle thread waits with WFI, and the platform's sleep and deep sleep work under ChibiOS
-   (`ing916_power.c`, see [Power saving](#power-saving), since 2026-12-14). Still to do: a key as the wake-up source,
-   and the GMK68's QMK using it when the keyboard sleeps.
+   (`ing916_power.c`, see [Power saving](#power-saving), since 2026-12-14); the GMK68's QMK deep sleeps while its
+   radio sleeps, woken by a key or the cable. Still to do: deep sleep while connected or advertising over BLE.
 
 ## License
 

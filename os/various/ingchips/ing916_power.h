@@ -57,7 +57,9 @@
 /**
  * @brief   What the application does around a deep sleep.
  * @note    Both run with interrupts masked, inside the platform's sleep
- *          procedure: no OS function may be called, and they must be short.
+ *          procedure, and must be short: no platform call and no flash
+ *          write (one hung the chip), and no OS function but I-class ones
+ *          in @p wakeup.
  */
 typedef struct {
   /**
@@ -77,7 +79,10 @@ typedef struct {
    * @details @p slept is false when the platform gave it up before powering
    *          anything down. When true, the port has already restored the
    *          clock gates, the pin configuration (PAL) and its interrupts;
-   *          the system time is corrected after this returns. May be NULL.
+   *          the system time is corrected after this returns. The kernel
+   *          is locked: I-class functions may be called (a semaphore that
+   *          wakes a thread, say); the idle thread reschedules after. May
+   *          be NULL.
    */
   void (*wakeup)(bool slept);
 } ing916_power_config_t;

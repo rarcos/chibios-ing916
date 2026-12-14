@@ -56,6 +56,7 @@
  *          save power only if the platform signals everything the
  *          controller has to do; ing916BleHostStats() shows whether it
  *          does (event_sets_isr counts its signals from interrupts).
+ *          ing916BleSetIdleTicks() changes it at run time.
  */
 #if !defined(ING916_BLE_HOST_IDLE_TICKS) || defined(__DOXYGEN__)
 #define ING916_BLE_HOST_IDLE_TICKS          1U
@@ -88,6 +89,7 @@ extern "C" {
   bool ing916BleStart(void);
   /* Counters of the BLE host thread's waits.*/
   const ing916_ble_host_stats_t *ing916BleHostStats(void);
+  void ing916BleSetIdleTicks(sysinterval_t ticks);
   /* Kernel use from interrupt handlers that are not ChibiOS ISRs.*/
   bool ing916ForeignIsrEnter(void);
   void ing916ForeignIsrLeave(bool entered);
