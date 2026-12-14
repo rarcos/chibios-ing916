@@ -99,6 +99,29 @@ uses for keymaps and VIA data.
 
 For QMK, the device size has to be given explicitly: `WEAR_LEVELING_EFL_FLASH_SIZE = ING916_EFL_SIZE`.
 
+### Timers, watchdog and ADC
+
+Each is off until `mcuconf.h` enables it (`ING916_GPT_USE_TMR0`/`1`/`2`, `ING916_WDG_USE_WDT`, `ING916_ADC_USE_SADC`).
+All three pass `demos/ING916-haltest` on the GMK68 (2026-12-14).
+
+* **GPT** (`hal_gpt_lld.c`): GPTD1–3 are the APB timers TMR0–2, each on its channel 0 as a 32-bit down counter. The clock
+  is picked from `GPTConfig.frequency`: the APB clock, the 24 MHz oscillator divided by 1 to 15 (one divider shared by the
+  three timers, so all timers on it need the same frequency), or the real-time 32 kHz clock (`ING916_GPT_FREQ_32K`).
+  That clock is nominal: on the GMK68 it is the platform's calibrated internal RC oscillator, measured at 32.0 kHz, and
+  `SYSCTRL_GetCLK32k()` does not report it (it says 24000 Hz). A timer's status bit only sets while its interrupt is
+  enabled, so `gptPolledDelay()` enables the interrupt and masks it in the NVIC instead.
+* **WDG** (`hal_wdg_lld.c`): the two-stage watchdog. `WDGConfig` gives the stage lengths as `ING916_WDG_STAGE1_*` (2 ms to
+  65536 s) and `ING916_WDG_STAGE2_*` (4 to 500 ms); the chip resets when `wdgReset()` isn't called for both stages together.
+  The lengths are nominal at 32768 Hz, so about 2 % longer on the GMK68. The watchdog has its own clock gate,
+  `SYSCTRL_ITEM_APB_WDT`: ingsoc's `SYSCTRL_ClkGate_APB_WDT` alias names TMR0's gate, and with only that one open the
+  watchdog never counts.
+* **ADC** (`hal_adc_lld.c`): the 14-bit SAR ADC, channels 0–11 (`ADCConversionGroup.channels` is a bit mask; channel 9 is
+  the 1.2 V reference). Linear and circular conversions, with half and full callbacks; samples are stored in channel order.
+  `adcStart()` runs the SDK's calibration (about 2 ms, busy-waiting), using the chip's factory data when there is a valid
+  copy (`ing916AdcFactoryReady()`); `adcING916ToVolts()` converts a calibrated sample. `ing916_sdk_adc.c` builds the SDK's
+  ADC code with read-only factory-data getters: the SDK's own ones rewrite the factory data sector when they find no valid
+  copy, and the port never writes that sector.
+
 ### Memory
 
 Same layout as the stock GMK68 firmware, so the platform and vendor bootloader see what they expect:
@@ -124,7 +147,7 @@ in platform RAM get a long-branch veneer).
 | `os/common/startup/ARMCMx/compilers/GCC/ld/ING9168xx_app.ld` | Memory layout |
 | `os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk` | Startup makefile fragment |
 | `os/common/startup/ARMCMx/devices/ING916/cmparams.h` | Cortex-M4F parameters |
-| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`) |
+| `os/hal/ports/INGCHIPS/ING916/` | HAL port: `hal_lld`, interrupt routing (`ing916_irq`), ST (SysTick), PAL (GPIO), USB (`hal_usb_lld`, registers in `ing916_otg.h`), flash (`hal_efl_lld`), timers (`hal_gpt_lld`), watchdog (`hal_wdg_lld`), ADC (`hal_adc_lld`, calibration through `ing916_sdk_adc.c`) |
 | `os/hal/ports/INGCHIPS/ING916/ing916_sdk_*.c` | Compile the SDK sources the port uses, with their warnings off (QMK builds with `-Werror`) |
 | `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
@@ -134,15 +157,16 @@ in platform RAM get a long-branch veneer).
 | `demos/ING916-selftest/` | Self-test image |
 | `demos/ING916-usb-cdc/` | USB test image: a serial port that echoes |
 | `demos/ING916-efl/` | Flash driver test image |
+| `demos/ING916-haltest/` | GPT, WDG and ADC test image: a serial console over USB |
 | `tools/fetch_deps.sh` | Fetches QMK (with its ChibiOS), and the full INGCHIPS SDK, at pinned commits into `ext/` |
 | `tools/vendor_sdk.sh` | Refreshes `os/common/ext/INGCHIPS` from the SDK checkout |
 | `tools/apis2ld.py` | Platform API addresses → linker script |
 | `tools/mkupdate.py` | App image → vendor update file (128-byte `INGCHIPS` header + app) |
 
-The port uses the SDK's register definitions, seven of its FWlib drivers (sysctrl, pinctrl, gpio; ssp, dma and pwm for
+The port uses the SDK's register definitions, eight of its FWlib drivers (sysctrl, pinctrl, gpio; ssp, dma and pwm for
 drivers that use the SPI controller with DMA, such as QMK's WS2812 driver, dma needing pwm; keyscan for the key
-scanner), its flash routines (`BSP/eflash.c`) and the platform bundle's API list, which are Apache-2.0 like ChibiOS's
-HAL. The 39 files it needs are
+scanner; adc for the ADC's calibration), its flash routines (`BSP/eflash.c`) and the platform bundle's API list, which are
+Apache-2.0 like ChibiOS's HAL. The files it needs (listed in `tools/vendor_sdk.sh`) are
 copied into `os/common/ext/INGCHIPS`, so the port builds without an SDK checkout. `ing916_otg.h` is derived from ChibiOS's
 OTGv1 register header.
 
@@ -150,7 +174,7 @@ OTGv1 register header.
 
 ```sh
 tools/fetch_deps.sh                 # once: ext/qmk_firmware (for its ChibiOS) and ext/ING918XX_SDK_SOURCE
-cd demos/ING916-selftest            # or demos/ING916-usb-cdc, demos/ING916-efl
+cd demos/ING916-selftest            # or demos/ING916-usb-cdc, demos/ING916-efl, demos/ING916-haltest
 make
 ```
 
@@ -267,6 +291,23 @@ The tests:
 
 `efl_result` also records the erase time in core cycles and the system ticks counted during it, which shows how far an erase
 holds up interrupts (readable over SWD).
+
+## The HAL test
+
+`demos/ING916-haltest` is a serial console over USB (CDC-ACM, pid.codes test ID 1209:0001), one command per line:
+
+| Command | Test |
+| --- | --- |
+| `info` | Clocks, uptime, whether the ADC factory calibration is there |
+| `gpt` | Measures the 32 kHz clock, then GPTD1–3 on each clock source (APB, 24 MHz / 12, 32 kHz): ticks of a 1 ms continuous run against `platform_get_us_time()`, a one-shot, a polled delay |
+| `wdg` | The watchdog fed every 300 ms for 3 s, then stopped: no reset |
+| `wdg bite` | The watchdog not fed: the chip resets after about 0.5 s and comes back as the test app |
+| `adc` | Channels 4 (the GMK68's battery divider) and 9 (1.2 V reference), linear, then 100 ms circular counting callbacks |
+| `boot` | Leave for the vendor bootloader |
+
+Each prints `ok` or `FAIL`. Commands run below a thread that leaves for the bootloader after 60 s without a command, 20 s
+without a USB host, or a command still running after 30 s, so a hung driver doesn't need a power cycle. A ChibiOS halt (a
+failed check, with the debug options the demo enables) stops that thread too, and does need one.
 
 ## Leaving for the vendor bootloader (checked on the GMK68)
 

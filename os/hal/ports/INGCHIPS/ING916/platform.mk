@@ -9,9 +9,13 @@
 #
 # The port uses the SDK's register definitions (ingsoc.h) and a few of its
 # FWlib drivers (Apache-2.0) for clock gating, pin control, SPI and DMA (the
-# DMA driver needs the PWM one), the key scanner, and its flash routines (BSP/eflash.c, which
-# call the chip's mask ROM). Those SDK sources
-# are compiled through the ing916_sdk_*.c wrappers.
+# DMA driver needs the PWM one), the key scanner, the ADC (its calibration),
+# and its flash routines (BSP/eflash.c, which call the chip's mask ROM). Those
+# SDK sources are compiled through the ing916_sdk_*.c wrappers.
+#
+# HAL drivers: PAL, ST, USB, EFL, GPT (TMR0-2), WDG and ADC. Each is built
+# only when halconf.h enables it, and GPT, WDG and ADC also need their
+# ING916_*_USE_* switches in mcuconf.h.
 #
 # ing916_gen_os.c is part of the platform: it is the gen_os_driver_t the
 # INGCHIPS platform binary needs to start the app (it needs ChibiOS/RT).
@@ -32,6 +36,9 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/hal_pal_lld.c \
                $(ING916_HAL)/hal_usb_lld.c \
                $(ING916_HAL)/hal_efl_lld.c \
+               $(ING916_HAL)/hal_gpt_lld.c \
+               $(ING916_HAL)/hal_wdg_lld.c \
+               $(ING916_HAL)/hal_adc_lld.c \
                $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
                $(ING916_PORT)/os/various/ingchips/ing916_rescue.c \
                $(ING916_PORT)/os/various/ingchips/ing916_2p4g.c \
@@ -42,7 +49,8 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/ing916_sdk_dma.c \
                $(ING916_HAL)/ing916_sdk_pwm.c \
                $(ING916_HAL)/ing916_sdk_keyscan.c \
-               $(ING916_HAL)/ing916_sdk_eflash.c
+               $(ING916_HAL)/ing916_sdk_eflash.c \
+               $(ING916_HAL)/ing916_sdk_adc.c
 
 PLATFORMINC := $(CHIBIOS)/os/hal/ports/common/ARMCMx \
                $(ING916_HAL) \
