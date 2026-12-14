@@ -71,6 +71,15 @@
 /* Driver data structures and types.                                         */
 /*===========================================================================*/
 
+/**
+ * @brief   Snapshot of the pin configuration: pin control (function, input
+ *          selection, pulls, drive) and both GPIO blocks.
+ */
+typedef struct {
+  uint32_t out[7], in[11], pe[2], ps[2], is[2], dr[3];
+  uint32_t dout[2], dir[2], ioie[2], pull_en[2], pull_type[2];
+} ing916_pins_t;
+
 /*===========================================================================*/
 /* Driver macros.                                                            */
 /*===========================================================================*/
@@ -99,6 +108,8 @@ extern "C" {
   void hal_lld_init(void);
   uint32_t ing916GetHClk(void);
   void ing916JumpToBootloader(void);
+  void ing916PinsSave(ing916_pins_t *p);
+  void ing916PinsRestore(const ing916_pins_t *p);
 #ifdef __cplusplus
 }
 #endif

@@ -20,6 +20,7 @@
 #
 # ing916_gen_os.c is part of the platform: it is the gen_os_driver_t the
 # INGCHIPS platform binary needs to start the app (it needs ChibiOS/RT).
+# ing916_power.c (the platform's sleep and deep sleep, from the idle hook),
 # ing916_rescue.c and ing916_2p4g.c (the proprietary 2.4 GHz mode, see
 # docs/ING916_2P4G.md) are optional; unused, they are dropped by the linker.
 #
@@ -45,6 +46,7 @@ PLATFORMSRC := $(ING916_HAL)/hal_lld.c \
                $(ING916_HAL)/hal_i2c_lld.c \
                $(ING916_HAL)/hal_pwm_lld.c \
                $(ING916_PORT)/os/various/ingchips/ing916_gen_os.c \
+               $(ING916_PORT)/os/various/ingchips/ing916_power.c \
                $(ING916_PORT)/os/various/ingchips/ing916_rescue.c \
                $(ING916_PORT)/os/various/ingchips/ing916_2p4g.c \
                $(ING916_HAL)/ing916_sdk_sysctrl.c \

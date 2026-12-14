@@ -42,6 +42,11 @@
 /* Driver local variables and types.                                         */
 /*===========================================================================*/
 
+/* Pin configuration as the platform left it, before the board or the
+   application changed anything: restored before jumping to the vendor
+   bootloader, which expects the pins as they come out of the platform.*/
+static ing916_pins_t pins_at_start;
+
 /*===========================================================================*/
 /* Driver local functions.                                                   */
 /*===========================================================================*/
@@ -54,8 +59,6 @@
 /* Driver exported functions.                                                */
 /*===========================================================================*/
 
-static void pins_save(void);
-
 /**
  * @brief   Low level HAL driver initialization.
  *
@@ -67,7 +70,7 @@ void hal_lld_init(void) {
   SYSCTRL_ClearClkGateMulti((1U << SYSCTRL_ITEM_APB_GPIO0) |
                             (1U << SYSCTRL_ITEM_APB_GPIO1) |
                             (1U << SYSCTRL_ITEM_APB_PinCtrl));
-  pins_save();
+  ing916PinsSave(&pins_at_start);
 
   ing916IrqInit();
 
@@ -87,52 +90,55 @@ uint32_t ing916GetHClk(void) {
   return SYSCTRL_GetHClk();
 }
 
-/* Pin configuration as the platform left it, before the board or the
-   application changed anything: restored before jumping to the vendor
-   bootloader, which expects the pins as they come out of the platform.
-   The SPI flash and bonding registers are not touched.*/
-static struct {
-  uint32_t out[7], in[11], pe[2], ps[2], is[2], dr[3];
-  uint32_t dout[2], dir[2], ioie[2], pull_en[2], pull_type[2];
-} pins_at_start;
-
 static GIO_TypeDef *const gio[2] = {APB_GPIO0, APB_GPIO1};
 
-static void pins_save(void) {
+/**
+ * @brief   Saves the pin configuration.
+ * @note    The SPI flash and bonding registers are not included.
+ *
+ * @param[out] p        the snapshot
+ */
+void ing916PinsSave(ing916_pins_t *p) {
   unsigned i;
 
-  for (i = 0U; i < 7U; i++)  pins_at_start.out[i] = APB_PINCTRL->OUT_CTRL[i];
-  for (i = 0U; i < 11U; i++) pins_at_start.in[i]  = APB_PINCTRL->IN_CTRL[i];
+  for (i = 0U; i < 7U; i++)  p->out[i] = APB_PINCTRL->OUT_CTRL[i];
+  for (i = 0U; i < 11U; i++) p->in[i]  = APB_PINCTRL->IN_CTRL[i];
   for (i = 0U; i < 2U; i++) {
-    pins_at_start.pe[i]        = APB_PINCTRL->PE_CTRL[i];
-    pins_at_start.ps[i]        = APB_PINCTRL->PS_CTRL[i];
-    pins_at_start.is[i]        = APB_PINCTRL->IS_CTRL[i];
-    pins_at_start.dout[i]      = gio[i]->DataOut;
-    pins_at_start.dir[i]       = gio[i]->ChDir;
-    pins_at_start.ioie[i]      = gio[i]->IOIE;
-    pins_at_start.pull_en[i]   = gio[i]->PullEn;
-    pins_at_start.pull_type[i] = gio[i]->PullType;
+    p->pe[i]        = APB_PINCTRL->PE_CTRL[i];
+    p->ps[i]        = APB_PINCTRL->PS_CTRL[i];
+    p->is[i]        = APB_PINCTRL->IS_CTRL[i];
+    p->dout[i]      = gio[i]->DataOut;
+    p->dir[i]       = gio[i]->ChDir;
+    p->ioie[i]      = gio[i]->IOIE;
+    p->pull_en[i]   = gio[i]->PullEn;
+    p->pull_type[i] = gio[i]->PullType;
   }
-  for (i = 0U; i < 3U; i++)  pins_at_start.dr[i]  = APB_PINCTRL->DR_CTRL[i];
+  for (i = 0U; i < 3U; i++)  p->dr[i]  = APB_PINCTRL->DR_CTRL[i];
 }
 
-static void pins_restore(void) {
+/**
+ * @brief   Restores a pin configuration saved by @p ing916PinsSave().
+ * @note    The GPIO and pin control clocks must be on.
+ *
+ * @param[in] p         the snapshot
+ */
+void ing916PinsRestore(const ing916_pins_t *p) {
   unsigned i;
 
   /* Directions first, so that no pin drives while its function changes.*/
   for (i = 0U; i < 2U; i++) {
-    gio[i]->ChDir     = pins_at_start.dir[i];
-    gio[i]->DataOut   = pins_at_start.dout[i];
-    gio[i]->IOIE      = pins_at_start.ioie[i];
-    gio[i]->PullEn    = pins_at_start.pull_en[i];
-    gio[i]->PullType  = pins_at_start.pull_type[i];
-    APB_PINCTRL->PE_CTRL[i] = pins_at_start.pe[i];
-    APB_PINCTRL->PS_CTRL[i] = pins_at_start.ps[i];
-    APB_PINCTRL->IS_CTRL[i] = pins_at_start.is[i];
+    gio[i]->ChDir     = p->dir[i];
+    gio[i]->DataOut   = p->dout[i];
+    gio[i]->IOIE      = p->ioie[i];
+    gio[i]->PullEn    = p->pull_en[i];
+    gio[i]->PullType  = p->pull_type[i];
+    APB_PINCTRL->PE_CTRL[i] = p->pe[i];
+    APB_PINCTRL->PS_CTRL[i] = p->ps[i];
+    APB_PINCTRL->IS_CTRL[i] = p->is[i];
   }
-  for (i = 0U; i < 3U; i++)  APB_PINCTRL->DR_CTRL[i]  = pins_at_start.dr[i];
-  for (i = 0U; i < 11U; i++) APB_PINCTRL->IN_CTRL[i]  = pins_at_start.in[i];
-  for (i = 0U; i < 7U; i++)  APB_PINCTRL->OUT_CTRL[i] = pins_at_start.out[i];
+  for (i = 0U; i < 3U; i++)  APB_PINCTRL->DR_CTRL[i]  = p->dr[i];
+  for (i = 0U; i < 11U; i++) APB_PINCTRL->IN_CTRL[i]  = p->in[i];
+  for (i = 0U; i < 7U; i++)  APB_PINCTRL->OUT_CTRL[i] = p->out[i];
 }
 
 /**
@@ -171,7 +177,7 @@ void ing916JumpToBootloader(void) {
   }
   __DSB();
   __ISB();
-  pins_restore();
+  ing916PinsRestore(&pins_at_start);
 
   sp    = bl[0];
   entry = bl[1];

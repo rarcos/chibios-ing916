@@ -149,6 +149,45 @@ void ing916IrqDisableAll(void) {
 }
 
 /**
+ * @brief   Registered IRQs that are enabled in the NVIC, one bit per type.
+ * @note    For power management: the platform disables IRQs when it wakes
+ *          up from a sleep mode, see @p ing916IrqEnable().
+ *
+ * @return              the IRQs
+ */
+uint64_t ing916IrqGetEnabled(void) {
+  uint64_t enabled = 0U;
+  unsigned type;
+
+  for (type = 0U; type < (unsigned)PLATFORM_CB_IRQ_MAX; type++) {
+    if ((registered & ((uint64_t)1U << type)) != 0U) {
+      int n = ing916IrqNumber((platform_irq_callback_type_t)type);
+      if ((n >= 0) && (NVIC_GetEnableIRQ((IRQn_Type)n) != 0U)) {
+        enabled |= (uint64_t)1U << type;
+      }
+    }
+  }
+  return enabled;
+}
+
+/**
+ * @brief   Enables registered IRQs again.
+ *
+ * @param[in] types     IRQs, one bit per type, as returned by
+ *                      @p ing916IrqGetEnabled()
+ */
+void ing916IrqEnable(uint64_t types) {
+  unsigned type;
+
+  types &= registered;
+  for (type = 0U; type < (unsigned)PLATFORM_CB_IRQ_MAX; type++) {
+    if ((types & ((uint64_t)1U << type)) != 0U) {
+      platform_enable_irq((platform_irq_callback_type_t)type, 1U);
+    }
+  }
+}
+
+/**
  * @brief   Requests a reschedule at the end of the current interrupt.
  * @details For code running in an interrupt that is not a ChibiOS ISR,
  *          after an I-class call that may have made a thread ready.

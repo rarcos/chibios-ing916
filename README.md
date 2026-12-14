@@ -167,6 +167,39 @@ Checked with `demos/ING916-haltest` on the GMK68 (2026-12-14):
   width. The shared clock.
 * Refused pads fail `spiStart()` and `pwmStart()` and leave the drivers stopped.
 
+### Power saving
+
+`ing916_power.c` follows the SDK's RT-Thread and LiteOS ports: the idle thread (`CH_CFG_IDLE_LOOP_HOOK` calling
+`ing916PowerIdle()`) hands the ticks until the next virtual timer to
+`platform_pre_suppress_ticks_and_sleep_processing()`, then calls `platform_pre_sleep_processing()` and
+`platform_post_sleep_processing()`, inside which the platform sleeps. It asks the app whether deep sleep is allowed
+(`ing916_power_config_t.prepare`); otherwise the chip only waits for an interrupt. ChibiOS stays in tick mode: a sleep
+never goes past the first timer, and the ticks that went by are added to the system time afterwards. What the app must
+do: call `ing916PowerStart()` (and `ing916PowerStop()`), give the idle thread a stack for the platform's sleep code
+(`PORT_IDLE_THREAD_STACK_SIZE`, 1024 in the HAL test), start the BLE controller (`ing916BleStart()`) before allowing
+deep sleep, let the BLE host thread wait long enough for the chip to sleep (`ING916_BLE_HOST_IDLE_TICKS`), and stop
+the HAL drivers other than PAL and ST before a deep sleep or restart them in `wakeup`.
+
+Measured with the HAL test's `ds` on the GMK68 (2026-12-14):
+
+* Plain sleep (deep sleep refused, USB connected): over 10 s of 1 s sleeps the system time differs from the same sleeps
+  without power saving by 0.8 ms in all; the chip slept 94 % of the time, woken about every millisecond (USB). The
+  SDK ports' way of counting the time asleep, with the SysTick reloaded for the whole period, made the system time run
+  ten times too fast here: the platform's sleep procedure changes the SysTick. The port times each sleep with
+  `platform_get_us_time()` instead, both ends taken on a SysTick count, and converts with the clock's calibration value
+  (the system tick counts the RC clock, 32692 to 32837 Hz after the start-up tune, so 1000 ms of system time is
+  997–1002 ms of real time with or without power saving).
+* Deep sleep (USB stopped, BLE controller running, nothing connected): over 7 s, 27 deep sleeps of up to 500 ms (the
+  test's other thread wakes twice a second), 98 % of the time asleep, each woken by the platform's timer, and USB back
+  after. Each deep sleep loses 35–170 us of system time. After every deep sleep the clock gates (`CguCfg` 3 and 5),
+  the port's reschedule interrupt (PDM) and the FPU's `FPCCR` had changed; the port puts them back, with the pins
+  (the GPIO retention holds them during the sleep). The AHB clock was back at 112 MHz.
+* Without the BLE controller started, the first deep sleep never ended (the platform's sleep timer needs it), and
+  neither did one with a flash write in `prepare`. A USB replug reset the chip both times, with the battery
+  connected.
+* The platform's automatic clock reduction (`PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ`, on by default) stops USB while the
+  chip sleeps: the host loses the device. Turn it off while USB is in use.
+
 ### Memory
 
 Same layout as the stock GMK68 firmware, so the platform and vendor bootloader see what they expect:
@@ -196,6 +229,7 @@ in platform RAM get a long-branch veneer).
 | `os/hal/ports/INGCHIPS/ING916/ing916_sdk_*.c` | Compile the SDK sources the port uses, with their warnings off (QMK builds with `-Werror`) |
 | `os/common/ext/INGCHIPS/` | The INGCHIPS SDK files the port needs, unmodified, from the pinned commit (`tools/vendor_sdk.sh`) |
 | `os/various/ingchips/ing916_gen_os.c` | The `gen_os_driver_t` on ChibiOS, and the BLE host thread (built by the port's `platform.mk`) |
+| `os/various/ingchips/ing916_power.c` | The platform's power saving under ChibiOS: the idle hook that hands idle periods to the platform's sleep and deep sleep, the system time across a sleep, and what a deep sleep loses (pins, clock gates, interrupts, a core setting) saved and put back. Optional, see [Power saving](#power-saving) |
 | `os/various/ingchips/ing916_rescue.c` | Optional crash rescue: fault, assertion or halt → vendor bootloader. Used by the demos and the QMK board. It records what happened in `ing916_crash` first; with `-DING916_RESCUE_STOP=TRUE` it stops there instead, for a debugger to read over SWD |
 | `os/various/ingchips/ing916_2p4g.c` | Optional open driver for INGCHIPS's proprietary 2.4 GHz mode (master side), described in `docs/ING916_2P4G.md`; used by the GMK68's 2.4 GHz link with its stock dongle |
 | `boards/ZUOYA_GMK68/` | Board files (known pads only, nothing configured yet) |
@@ -355,6 +389,9 @@ holds up interrupts (readable over SWD).
 | `i2c` | I2CD1 and I2CD2 on pads 1 and 5 with nothing attached: a write, a read and a write-then-read are NACKed in about 10 SCL periods at 100 kHz, 400 kHz and 1 MHz; SDA held low times out, and a restart recovers |
 | `keys` | Waits up to 60 s for S and E to be held, then runs the pad paths over them (below) |
 | `efl` | How long flash operations hold off interrupts, on the settings window's first sector (0x02069000, used by neither the stock firmware nor QMK's wear leveling): a sector erase, a 256-byte program across a page, a second erase, each with the longest gap between the calls of a 10 kHz timer interrupt and the system ticks counted |
+| `ds light N` | N seconds (up to 14) of 1 s sleeps with the platform's power saving on, deep sleep refused: each sleep timed with `platform_get_us_time()` against the same sleeps without power saving, measured just before (`ds off N` runs those alone); `ds lightr N` leaves the platform's automatic clock reduction on |
+| `ds deep N` | The same with deep sleep allowed (up to 7 s): USB is stopped for the run and started again after, `dsr` prints the results. Key S (row high, column as a wake-up source) wakes the chip early. Needs the BLE controller (`ble` starts it, with no profile) |
+| `dsf`, `dst` | Checkpoints of the last `ds` run, saved in flash at 0x02069000 once a second (they survive a USB that stops answering); the power saving trace (`ING916_POWER_TRACE`) found in RAM at boot, if RAM survived the reset |
 | `boot` | Leave for the vendor bootloader |
 
 `keys` uses the matrix as wiring: S joins row pad 8 to column pad 21 and E joins row pad 7 to column pad 22, through the
@@ -413,6 +450,8 @@ the keyboard misses about 19 ms of interrupts then.
 
 Not checked yet:
 
+* Deep sleep: waking by a key (the HAL test's key S as a wake-up source; the timer woke the chip every time), sleeps
+  longer than 500 ms, and deep sleep with a BLE connection or advertising.
 * RAM survives `platform_reset()`, and the platform returns from a hard fault after its callback (the self-test's rescue
   paths).
 * USB: three back-to-back SETUPs would be read wrongly.
@@ -442,8 +481,9 @@ Not checked yet:
    has an ADC driver on the SDK's ADC code (see [Timers, watchdog and ADC](#timers-watchdog-and-adc)), with read-only
    factory-data getters in place of the SDK's, which may write the factory data sector; the GMK68's battery level in
    QMK uses it (since 2026-12-14).
-3. Power management: the idle thread already waits with WFI; still to do, the platform's deep sleep (its sleep
-   callbacks, the tick across a sleep, restoring the peripherals on wake-up).
+3. Power management: the idle thread waits with WFI, and the platform's sleep and deep sleep work under ChibiOS
+   (`ing916_power.c`, see [Power saving](#power-saving), since 2026-12-14). Still to do: a key as the wake-up source,
+   and the GMK68's QMK using it when the keyboard sleeps.
 
 ## License
 

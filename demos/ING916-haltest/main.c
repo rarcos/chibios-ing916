@@ -23,6 +23,12 @@
  *   wdg        watchdog fed for 3 s (no reset expected), then stopped
  *   wdg bite   watchdog not fed: the chip resets within about 0.5 s
  *   adc        channels 4 and 9 (1.2 V reference), linear and circular
+ *   ds light N the platform's power saving for N s, plain sleep only
+ *              (ds lightr N: with the platform's automatic clock reduction;
+ *              ds off N: without power saving, for reference)
+ *   ds deep N  the same with deep sleep: USB is stopped for N s (key S
+ *              wakes the chip early), "dsr" prints the results after
+ *   dsf        the ds checkpoints saved in flash (sector 0x02069000)
  *   boot       jump to the vendor bootloader
  *
  * 60 s without a command, 20 s without a USB host, or a command still
@@ -41,6 +47,8 @@
 #include "peripheral_pinctrl.h"
 #include "peripheral_gpio.h"
 #include "ing916_rescue.h"
+#include "ing916_power.h"
+#include "ing916_gen_os.h"
 #include "usbcfg.h"
 
 #define START_FAIL_DELAY_MS         1500U
@@ -1214,6 +1222,392 @@ static bool cmd_efl(void) {
 }
 
 /*===========================================================================*/
+/* ds: the platform's power saving (ing916_power.c)                          */
+/*===========================================================================*/
+
+/* Key S joins row pad 8 to column pad 21: with the row high, it wakes the
+   chip from deep sleep.*/
+#define DS_WAKE_ROW                 8U
+#define DS_WAKE_COL                 21U
+#define DS_SLEEP_MS                 1000U
+
+static volatile uint32_t ds_app_wakeups, ds_app_aborts;
+
+/* Trace of the power saving (ING916_POWER_TRACE, see cfg/chconf.h), in
+   .ram0, which start-up doesn't clear: if the chip hangs, the trace may
+   survive the reset that brings it back ("dst" prints the one found at
+   boot). No timestamps: platform calls may not work inside the sleep.*/
+#define DS_TRACE_MAGIC              0x44535452U     /* "DSTR"*/
+#define DS_TRACE_LEN                128U
+
+typedef struct {
+  uint32_t magic, count, boots;
+  struct {
+    uint32_t point, value;
+  } e[DS_TRACE_LEN];
+} ds_trace_t;
+
+static volatile ds_trace_t ds_tr __attribute__((section(".ram0")));
+static ds_trace_t ds_tr_prev;
+static bool ds_tr_found;
+
+void ds_trace(uint32_t point, uint32_t value) {
+  uint32_t i = ds_tr.count % DS_TRACE_LEN;
+
+  ds_tr.e[i].point = point;
+  ds_tr.e[i].value = value;
+  ds_tr.count++;
+}
+
+/* At boot: keeps what the last run left, starts a new trace.*/
+static void ds_trace_boot(void) {
+  uint32_t boots = 0U;
+
+  if (ds_tr.magic == DS_TRACE_MAGIC) {
+    memcpy(&ds_tr_prev, (const void *)&ds_tr, sizeof ds_tr_prev);
+    ds_tr_found = true;
+    boots = ds_tr.boots;
+  }
+  memset((void *)&ds_tr, 0, sizeof ds_tr);
+  ds_tr.boots = boots + 1U;
+  ds_tr.magic = DS_TRACE_MAGIC;
+}
+
+static void cmd_dst(void) {
+  static const char *const names[] = {
+    "?", "suppress", "planned", "pre_sleep", "query", "allowed",
+    "post_sleep", "wakeup", "restored", "awake", "resumed", "app_prepare",
+    "app_wakeup", "run_start", "run_end"
+  };
+  const ds_trace_t *t = &ds_tr_prev;
+  uint32_t i, first, n;
+
+  if (!ds_tr_found) {
+    chprintf(out, "dst: no trace from the last run (RAM not kept)\r\n");
+    return;
+  }
+  n = t->count < DS_TRACE_LEN ? t->count : DS_TRACE_LEN;
+  first = t->count - n;
+  chprintf(out, "dst: boot %lu, %lu points, the last %lu:\r\n",
+           (unsigned long)t->boots, (unsigned long)t->count, (unsigned long)n);
+  for (i = first; i < t->count; i++) {
+    uint32_t p = t->e[i % DS_TRACE_LEN].point;
+
+    chprintf(out, "%lu %s %lu\r\n", (unsigned long)i,
+             names[p < (sizeof names / sizeof names[0]) ? p : 0U],
+             (unsigned long)t->e[i % DS_TRACE_LEN].value);
+    if ((i % 16U) == 15U) {
+      chThdSleepMilliseconds(10);
+    }
+  }
+}
+
+static bool ds_prepare(void) {
+
+  ds_trace(11U, 0U);
+  return true;
+}
+
+static void ds_wakeup(bool slept) {
+
+  ds_trace(12U, slept ? 1U : 0U);
+  if (slept) {
+    ds_app_wakeups++;
+  }
+  else {
+    ds_app_aborts++;
+  }
+}
+
+static const ing916_power_config_t ds_light_cfg = {NULL, NULL};
+static const ing916_power_config_t ds_deep_cfg  = {ds_prepare, ds_wakeup};
+
+static struct {
+  bool                  valid, deep, usb_back;
+  uint32_t              seconds, os_ms, real_ms;
+  uint32_t              min_us, max_us;
+  uint64_t              sum_us;
+  uint32_t              base_us;        /* Mean sleep without power saving.*/
+  uint32_t              app_wakeups, app_aborts;
+  ing916_power_stats_t  st;
+} ds_res;
+
+/* Checkpoints written to flash (sector 0x02069000, the settings window's
+   unused first sector), read back with "dsf": they survive a USB that no
+   longer answers and the fallback to the bootloader. Record 0 is the
+   start, 1..14 one per sleep, 15 the end.*/
+#define DS_MAGIC                    0x44535231U     /* "DSR1"*/
+#define DS_RECORDS                  16U
+
+typedef struct {
+  uint32_t              magic, index, deep, reduce;
+  uint32_t              os_ms, real_ms, usb_state, usb_irq;
+  uint32_t              hclk, st_ctrl, st_load, last_us;
+  ing916_power_stats_t  st;
+} ds_record_t;
+
+static bool ds_reduce;
+
+static void ds_checkpoint(uint32_t index, systime_t t0, uint64_t u0,
+                          uint32_t last_us) {
+  static ds_record_t r;
+  BaseFlash *f = (BaseFlash *)&EFLD1;
+  uint32_t wait;
+
+  if (index >= DS_RECORDS) {
+    return;
+  }
+  memset(&r, 0xFF, sizeof r);
+  r.magic     = DS_MAGIC;
+  r.index     = index;
+  r.deep      = ds_res.deep ? 1U : 0U;
+  r.reduce    = ds_reduce ? 1U : 0U;
+  r.os_ms     = (uint32_t)TIME_I2MS(chVTTimeElapsedSinceX(t0));
+  r.real_ms   = (uint32_t)((platform_get_us_time() - u0) / 1000U);
+  r.usb_state = (uint32_t)USBD1.state;
+  r.usb_irq   = NVIC_GetEnableIRQ((IRQn_Type)ing916IrqNumber(PLATFORM_CB_IRQ_USB));
+  r.hclk      = SYSCTRL_GetHClk();
+  r.st_ctrl   = SysTick->CTRL;
+  r.st_load   = SysTick->LOAD;
+  r.last_us   = last_us;
+  ing916PowerGetStats(&r.st, false);
+
+  eflStart(&EFLD1, NULL);
+  if (index == 0U) {
+    if (flashStartEraseSector(f, 0U) == FLASH_NO_ERROR) {
+      while (flashQueryErase(f, &wait) == FLASH_BUSY_ERASING) {
+      }
+    }
+  }
+  (void)flashProgram(f, index * 256U, sizeof r, (const uint8_t *)&r);
+  eflStop(&EFLD1);
+}
+
+static void ds_print_stats(const ing916_power_stats_t *st) {
+
+  chprintf(out, "  idles %lu short %lu refused %lu sleeps %lu expired %lu overruns %lu\r\n",
+           (unsigned long)st->idles, (unsigned long)st->short_waits,
+           (unsigned long)st->refused, (unsigned long)st->sleeps,
+           (unsigned long)st->expired, (unsigned long)st->overruns);
+  chprintf(out, "  systick after the last sleep: ctrl 0x%lx load %lu val %lu; rt clock %lu Hz\r\n",
+           (unsigned long)st->st_ctrl, (unsigned long)st->st_load,
+           (unsigned long)st->st_val,
+           (unsigned long)(st->cali != 0U ? (uint32_t)(65536000000ULL / st->cali) : 0U));
+  chprintf(out, "  ticks planned %lu slept %lu (max %lu), %lu ms asleep\r\n",
+           (unsigned long)st->ticks_planned, (unsigned long)st->ticks_slept,
+           (unsigned long)st->max_ticks,
+           (unsigned long)(st->us_slept / 1000U));
+  chprintf(out, "  queries %lu allowed %lu deep %lu aborted %lu irqs lost %lu core %lu\r\n",
+           (unsigned long)st->queries, (unsigned long)st->allowed,
+           (unsigned long)st->deep_sleeps, (unsigned long)st->aborted,
+           (unsigned long)st->irqs_lost, (unsigned long)st->core_lost);
+  chprintf(out, "  core changed 0x%lx, irqs lost 0x%lx\r\n",
+           (unsigned long)st->core_changed, (unsigned long)st->irqs_lost_mask);
+  chprintf(out, "  wake gpio 0x%08lx%08lx other 0x%lx, CguCfg changed 0x%02lx, "
+           "hclk %lu -> %lu\r\n",
+           (unsigned long)(st->wake_gpio >> 32),
+           (unsigned long)(st->wake_gpio & 0xFFFFFFFFU),
+           (unsigned long)st->wake_other, (unsigned long)st->cgu_changed,
+           (unsigned long)st->hclk_before, (unsigned long)st->hclk_after);
+}
+
+static void cmd_dsf(void) {
+  const ds_record_t *r = (const ds_record_t *)0x02069000U;
+  unsigned i;
+
+  for (i = 0U; i < DS_RECORDS; i++, r = (const ds_record_t *)((const uint8_t *)r + 256U)) {
+    if (r->magic != DS_MAGIC) {
+      continue;
+    }
+    chprintf(out, "#%lu %s%s: os %lu ms real %lu ms, last sleep %lu us, usb state %lu irq %lu, "
+             "hclk %lu, systick ctrl 0x%lx load %lu\r\n",
+             (unsigned long)r->index, r->deep ? "deep" : "light",
+             r->reduce ? " reduce" : "",
+             (unsigned long)r->os_ms, (unsigned long)r->real_ms,
+             (unsigned long)r->last_us, (unsigned long)r->usb_state,
+             (unsigned long)r->usb_irq, (unsigned long)r->hclk,
+             (unsigned long)r->st_ctrl, (unsigned long)r->st_load);
+    ds_print_stats(&r->st);
+    chThdSleepMilliseconds(20);
+  }
+  chprintf(out, "dsf done\r\n");
+}
+
+/* Sleeps for "seconds" with power saving on, DS_SLEEP_MS at a time, and
+   measures each sleep with the platform's clock.*/
+static void ds_run(const ing916_power_config_t *cfg, uint32_t seconds) {
+  systime_t t0;
+  uint64_t u0;
+  uint32_t i, n = (seconds * 1000U) / DS_SLEEP_MS;
+
+  ds_res.min_us = UINT32_MAX;
+  ds_res.max_us = 0U;
+  ds_res.sum_us = 0U;
+  ds_res.base_us = 0U;
+  ds_app_wakeups = 0U;
+  ds_app_aborts = 0U;
+  ing916PowerGetStats(&ds_res.st, true);
+
+  t0 = chVTGetSystemTime();
+  u0 = platform_get_us_time();
+  ds_checkpoint(0U, t0, u0, 0U);
+  ds_trace(13U, cfg == &ds_deep_cfg ? 1U : 0U);
+  if (!ds_reduce) {
+    platform_config(PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ, PLATFORM_CFG_DISABLE);
+  }
+  if (cfg != NULL) {
+    ing916PowerStart(cfg);
+  }
+  for (i = 0U; i < n; i++) {
+    uint64_t a = platform_get_us_time();
+    uint32_t d;
+
+    chThdSleepMilliseconds(DS_SLEEP_MS);
+    d = (uint32_t)(platform_get_us_time() - a);
+    if (d < ds_res.min_us) {
+      ds_res.min_us = d;
+    }
+    if (d > ds_res.max_us) {
+      ds_res.max_us = d;
+    }
+    ds_res.sum_us += d;
+    ds_checkpoint(1U + i, t0, u0, d);
+  }
+  ing916PowerStop();
+  ds_trace(14U, 0U);
+  platform_config(PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ, PLATFORM_CFG_ENABLE);
+  ds_res.os_ms   = (uint32_t)TIME_I2MS(chVTTimeElapsedSinceX(t0));
+  ds_res.real_ms = (uint32_t)((platform_get_us_time() - u0) / 1000U);
+  ing916PowerGetStats(&ds_res.st, false);
+  ds_res.app_wakeups = ds_app_wakeups;
+  ds_res.app_aborts  = ds_app_aborts;
+  ds_res.seconds = seconds;
+  ds_res.valid = true;
+  ds_checkpoint(DS_RECORDS - 1U, t0, u0, 0U);
+}
+
+static bool ds_report(void) {
+  const ing916_power_stats_t *st = &ds_res.st;
+  int32_t drift, allow;
+  uint32_t expect, n;
+  bool ok = true;
+
+  if (!ds_res.valid) {
+    chprintf(out, "ds: no results\r\n");
+    return false;
+  }
+  /* The system tick counts the RC clock, a little off 32768 Hz: the sleeps
+     are compared with the same sleeps without power saving, measured just
+     before. The flash checkpoints stop the tick (an erase for about 19 ms),
+     so the drift is checked over the sleeps only.*/
+  n = (ds_res.seconds * 1000U) / DS_SLEEP_MS;
+  expect = ds_res.base_us != 0U ? ds_res.base_us : DS_SLEEP_MS * 1000U;
+  drift = (int32_t)((int64_t)ds_res.sum_us - ((int64_t)n * expect));
+  /* Allowed: 0.5 ms a second, and 0.3 ms per deep sleep (each one loses
+     35..170 us, measured on the GMK68).*/
+  allow = (int32_t)((500U * n) + (300U * st->deep_sleeps));
+  chprintf(out, "ds %s %lu s: os %lu ms, real %lu ms (flash writes included)\r\n",
+           ds_res.deep ? "deep" : (ds_res.base_us != 0U ? "light" : "off"),
+           (unsigned long)ds_res.seconds,
+           (unsigned long)ds_res.os_ms, (unsigned long)ds_res.real_ms);
+  chprintf(out, "  %lu ms sleeps took %lu..%lu us (%lu without power saving), "
+           "%ld us off in all%s\r\n",
+           (unsigned long)DS_SLEEP_MS, (unsigned long)ds_res.min_us,
+           (unsigned long)ds_res.max_us, (unsigned long)expect, (long)drift,
+           ((ds_res.min_us + 2000U < expect) || (ds_res.max_us > expect + 2000U) ||
+            (drift < -allow) || (drift > allow)) ? " FAIL" : "");
+  ok &= (ds_res.min_us + 2000U >= expect) && (ds_res.max_us <= expect + 2000U) &&
+        (drift >= -allow) && (drift <= allow);
+  ds_print_stats(st);
+  chprintf(out, "  app wake-ups %lu aborts %lu%s%s\r\n",
+           (unsigned long)ds_res.app_wakeups, (unsigned long)ds_res.app_aborts,
+           ((st->sleeps == 0U) && (st->idles != 0U)) ? ", no sleeps FAIL" : "",
+           (ds_res.deep && (st->deep_sleeps == 0U)) ? ", no deep sleeps FAIL" : "");
+  ok &= (st->sleeps > 0U) || (st->idles == 0U);
+  ok &= !ds_res.deep || (st->deep_sleeps > 0U);
+  if (ds_res.deep) {
+    chprintf(out, "  usb %s\r\n", ds_res.usb_back ? "back" : "FAIL");
+    ok &= ds_res.usb_back;
+  }
+  return ok;
+}
+
+static uint32_t ds_seconds(const char *arg) {
+  uint32_t n = 0U;
+
+  while ((*arg >= '0') && (*arg <= '9')) {
+    n = (n * 10U) + (uint32_t)(*arg++ - '0');
+  }
+  return ((n == 0U) || (n > 14U)) ? 10U : n;
+}
+
+/* Mean length of the sleeps without power saving, the reference.*/
+static uint32_t ds_baseline(void) {
+
+  ds_res.deep = false;
+  ds_run(NULL, 3U);
+  return (uint32_t)(ds_res.sum_us / 3U);
+}
+
+static bool cmd_ds_light(uint32_t seconds) {
+  uint32_t base = ds_baseline();
+
+  ds_res.deep = false;
+  ds_run(&ds_light_cfg, seconds);
+  ds_res.base_us = base;
+  return ds_report();
+}
+
+static void cmd_ds_deep(uint32_t seconds) {
+  systime_t start;
+  uint32_t base;
+
+  if (seconds > 7U) {
+    seconds = 7U;           /* Checkpoints 1..7.*/
+  }
+  chprintf(out, "ds deep: USB off for %lu s, key S wakes the chip early; "
+           "send dsr after\r\n", (unsigned long)seconds);
+
+  /* Key S as the wake-up source: row high, column pulled down.*/
+  links_idle();
+  pad_out(DS_WAKE_ROW, 1U);
+  (void)GIO_EnableDeepSleepWakeupSource((GIO_Index_t)DS_WAKE_COL, 1U,
+                                        GIO_WAKEUP_MODE_HIGH_LEVEL,
+                                        PINCTRL_PULL_DOWN);
+
+  /* The platform's sleep timer needs the BLE controller: started once,
+     with no profile (nothing advertises).*/
+  chprintf(out, "ble controller %s\r\n", ing916BleStart() ? "started" : "already running or none");
+  chThdSleepMilliseconds(200);
+
+  base = ds_baseline();
+
+  usbDisconnectBus(&USBD1);
+  usbStop(&USBD1);
+
+  ds_res.deep = true;
+  ds_run(&ds_deep_cfg, seconds);
+  ds_res.base_us = base;
+
+  (void)GIO_EnableDeepSleepWakeupSource((GIO_Index_t)DS_WAKE_COL, 0U, 0U,
+                                        PINCTRL_PULL_DOWN);
+  links_idle();
+
+  ds_res.usb_back = false;
+  if (usbStart(&USBD1, &usbcfg) == HAL_RET_SUCCESS) {
+    usbConnectBus(&USBD1);
+    start = chVTGetSystemTime();
+    while (chVTTimeElapsedSinceX(start) < TIME_MS2I(10000)) {
+      if (USBD1.state == USB_ACTIVE) {
+        ds_res.usb_back = true;
+        break;
+      }
+      chThdSleepMilliseconds(50);
+    }
+  }
+}
+
+/*===========================================================================*/
 /* Main.                                                                     */
 /*===========================================================================*/
 
@@ -1266,13 +1660,46 @@ static void run(const char *line) {
     links_idle();
     chprintf(out, "keys %s\r\n", ok ? "ok" : "FAIL");
   }
+  else if (strncmp(line, "ds off", 6) == 0) {
+    /* The same measurement without power saving: the reference.*/
+    ds_reduce = true;
+    ds_res.deep = false;
+    ds_run(NULL, ds_seconds(line + 6 + (line[6] == ' ')));
+    chprintf(out, "ds %s\r\n", ds_report() ? "ok" : "FAIL");
+  }
+  else if (strncmp(line, "ds lightr", 9) == 0) {
+    ds_reduce = true;
+    chprintf(out, "ds %s\r\n", cmd_ds_light(ds_seconds(line + 9 + (line[9] == ' '))) ?
+             "ok" : "FAIL");
+  }
+  else if (strncmp(line, "ds light", 8) == 0) {
+    ds_reduce = false;
+    chprintf(out, "ds %s\r\n", cmd_ds_light(ds_seconds(line + 8 + (line[8] == ' '))) ?
+             "ok" : "FAIL");
+  }
+  else if (strncmp(line, "ds deep", 7) == 0) {
+    ds_reduce = false;
+    cmd_ds_deep(ds_seconds(line + 7 + (line[7] == ' ')));
+  }
+  else if (strcmp(line, "ble") == 0) {
+    chprintf(out, "ble controller %s\r\n", ing916BleStart() ? "started" : "already running or none");
+  }
+  else if (strcmp(line, "dst") == 0) {
+    cmd_dst();
+  }
+  else if (strcmp(line, "dsf") == 0) {
+    cmd_dsf();
+  }
+  else if (strcmp(line, "dsr") == 0) {
+    chprintf(out, "ds %s\r\n", ds_report() ? "ok" : "FAIL");
+  }
   else if (strcmp(line, "boot") == 0) {
     chprintf(out, "bootloader\r\n");
     chThdSleepMilliseconds(100);
     leave();
   }
   else if (line[0] != '\0') {
-    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc pads uart spi pwm i2c keys efl boot\r\n");
+    chprintf(out, "commands: info gpt wdg \"wdg bite\" adc pads uart spi pwm i2c keys efl \"ds off N\" \"ds light N\" \"ds lightr N\" \"ds deep N\" dsr dsf dst ble boot\r\n");
   }
 }
 
@@ -1313,6 +1740,7 @@ static THD_FUNCTION(console_thread, arg) {
 int main(void) {
   systime_t start;
 
+  ds_trace_boot();
   halInit();
   chSysInit();
 

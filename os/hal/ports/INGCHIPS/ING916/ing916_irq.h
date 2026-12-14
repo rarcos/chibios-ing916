@@ -101,6 +101,8 @@ extern "C" {
   void ing916IrqUnregister(platform_irq_callback_type_t type);
   int ing916IrqNumber(platform_irq_callback_type_t type);
   void ing916IrqDisableAll(void);
+  uint64_t ing916IrqGetEnabled(void);
+  void ing916IrqEnable(uint64_t types);
   void ing916RequestReschedule(void);
 #ifdef __cplusplus
 }

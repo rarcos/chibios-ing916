@@ -778,8 +778,23 @@
  * @details This hook is continuously invoked by the idle thread loop.
  */
 #define CH_CFG_IDLE_LOOP_HOOK() {                                           \
-  /* Idle loop code here.*/                                                 \
+  extern void ing916PowerIdle(void);                                        \
+  ing916PowerIdle();                                                        \
 }
+
+/* Power saving trace (main.c).*/
+#define ING916_POWER_TRACE(point, value) do {                               \
+  extern void ds_trace(uint32_t p, uint32_t v);                             \
+  ds_trace((point), (value));                                               \
+} while (false)
+
+/* The BLE host thread (started by "ds deep" only, no profile) waits up to
+   512 ticks between controller runs, so that the chip can sleep.*/
+#define ING916_BLE_HOST_IDLE_TICKS          512U
+
+/* The platform's sleep procedure and the power saving callbacks run on the
+   idle thread's stack (ing916_power.c).*/
+#define PORT_IDLE_THREAD_STACK_SIZE         1024
 
 /**
  * @brief   System tick event hook.
